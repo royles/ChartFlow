@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "RAGFlow": {
+      "url": "https://raglite.ml-bba677be-716.applied.jmgjgh.a0.cloudera.site/mcp"
+    },
+    "ChartFlow": {
+      "url": "https://chartflow.ml-bba677be-716.applied.jmgjgh.a0.cloudera.site/mcp"
+    }
+  }
+}
