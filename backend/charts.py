@@ -361,8 +361,16 @@ def _number_format(column: dict) -> str:
     if _PERCENT_NAME.search(column["name"]) and low is not None and low >= 0 and high is not None and high <= 1:
         return ".1%"
     if high is not None and abs(high) >= 10000:
-        return "~s"
+        return ".3~s"
     return ",.4~g"
+
+
+def _exact_format(column: dict) -> str:
+    """For tooltips: the full value, not the compact form used on axes and labels."""
+    low, high = column.get("min"), column.get("max")
+    if _PERCENT_NAME.search(column["name"]) and low is not None and low >= 0 and high is not None and high <= 1:
+        return ".1%"
+    return ",d" if column.get("dtype") == "integer" else ",.2f"
 
 
 def _build_spec(shape, prof, rows, names, keys, title, description) -> dict:
@@ -372,7 +380,7 @@ def _build_spec(shape, prof, rows, names, keys, title, description) -> dict:
     x, color = shape.get("x"), shape.get("color")
     y_names = shape.get("y") or []
     spec: dict = {
-        "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+        "$schema": "https://vega.github.io/schema/vega-lite/v6.json",
         "title": {"text": title, "anchor": "start", "fontSize": 16},
         "description": description,
         "usermeta": {"embedOptions": {"actions": False}},
@@ -461,7 +469,7 @@ def _build_spec(shape, prof, rows, names, keys, title, description) -> dict:
             "order": {"field": keys[measure], "type": "quantitative", "sort": "descending"},
             "tooltip": [
                 {"field": keys[x], "type": "nominal", "title": pretty(x)},
-                {"field": keys[measure], "type": "quantitative", "title": pretty(measure), "format": _number_format(by_name[measure])},
+                {"field": keys[measure], "type": "quantitative", "title": pretty(measure), "format": _exact_format(by_name[measure])},
                 {"field": "_share", "type": "quantitative", "title": "Share", "format": ".1%"},
             ],
         }
@@ -542,14 +550,14 @@ def _build_xy(spec: dict, shape: dict, by_name: dict, rows: list[list], keys: di
     if kind == "bar" and not (fold and x):
         mark = {"type": "bar", "color": PALETTE[0], "cornerRadiusEnd": 2}
         if len(rows) <= LABEL_LIMIT:
-            axis_keys = {k: v for k, v in encoding.items() if k in ("x", "y")}
+            spec["encoding"] = {k: v for k, v in encoding.items() if k in ("x", "y")}
             spec["layer"] = [
-                {"mark": mark, "encoding": encoding},
+                {"mark": mark, "encoding": {"tooltip": encoding["tooltip"]}},
                 {
                     "mark": {"type": "text", "align": "left" if horizontal else "center",
                              "baseline": "middle" if horizontal else "bottom", "dx": 4 if horizontal else 0, "dy": 0 if horizontal else -3},
-                    "encoding": {**axis_keys, "text": {**({"aggregate": "count"} if count else {"field": value_field}),
-                                                      "type": "quantitative", "format": value_format}},
+                    "encoding": {"text": {**({"aggregate": "count"} if count else {"field": value_field}),
+                                          "type": "quantitative", "format": value_format}},
                 },
             ]
         else:
@@ -601,7 +609,7 @@ def _vl_type(column: dict) -> str:
 def _field(key: str, kind: str, title: str, column: dict) -> dict:
     out = {"field": key, "type": kind, "title": title}
     if kind == "quantitative":
-        out["format"] = _number_format(column)
+        out["format"] = _exact_format(column)
     return out
 
 

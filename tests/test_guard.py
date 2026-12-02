@@ -1,0 +1,72 @@
+"""The SQL guard, per dialect: one SELECT, known tables, no file or system access, a row limit."""
+
+import unittest
+
+from backend import sql_guard
+from backend.errors import BadRequest
+
+ALLOWED = [{"schema_name": "sales", "table_name": "orders"}, {"schema_name": "sales", "table_name": "stores"}]
+
+
+def check(sql, dialect, schema="sales", catalog="", rows=100):
+    return sql_guard.check(sql, dialect, ALLOWED, schema, catalog, rows)
+
+
+class GuardTests(unittest.TestCase):
+    def test_valid_select_gets_a_limit_in_every_dialect(self):
+        for dialect in ("trino", "impala", "duckdb"):
+            out = check("SELECT region, SUM(amount) FROM sales.orders o JOIN stores s ON o.id = s.id GROUP BY 1", dialect)
+            self.assertIn("LIMIT 100", out.sql.upper(), dialect)
+            self.assertTrue(out.limited)
+
+    def test_an_existing_limit_is_kept(self):
+        out = check("SELECT * FROM orders LIMIT 10", "impala")
+        self.assertIn("LIMIT 10", out.sql.upper())
+        self.assertFalse(out.limited)
+
+    def test_cte_and_union_are_allowed(self):
+        check("WITH t AS (SELECT * FROM orders) SELECT * FROM t", "trino")
+        check("SELECT id FROM orders UNION ALL SELECT id FROM stores", "impala")
+
+    def test_impala_and_trino_specific_syntax_parses(self):
+        check("SELECT trunc(order_date, 'MONTH') AS m, COUNT(*) FROM orders GROUP BY 1", "impala")
+        check("SELECT date_trunc('month', order_date) AS m, approx_distinct(id) FROM orders GROUP BY 1", "trino")
+
+    def test_writes_and_ddl_are_refused(self):
+        for sql in (
+            "DROP TABLE orders",
+            "DELETE FROM orders",
+            "INSERT INTO orders VALUES (1)",
+            "CREATE TABLE x AS SELECT * FROM orders",
+            "UPDATE orders SET a = 1",
+            "TRUNCATE TABLE orders",
+            "SET x = 1",
+        ):
+            for dialect in ("trino", "impala"):
+                with self.assertRaises(BadRequest, msg=f"{dialect}: {sql}"):
+                    check(sql, dialect)
+
+    def test_several_statements_are_refused(self):
+        with self.assertRaises(BadRequest):
+            check("SELECT 1 FROM orders; SELECT 2 FROM orders", "trino")
+
+    def test_unknown_tables_are_refused(self):
+        for sql in ("SELECT * FROM secrets", "SELECT * FROM other.orders", "SELECT * FROM information_schema.tables"):
+            with self.assertRaises(BadRequest, msg=sql):
+                check(sql, "impala")
+
+    def test_unknown_tables_in_subqueries_are_refused(self):
+        with self.assertRaises(BadRequest):
+            check("SELECT * FROM orders WHERE id IN (SELECT id FROM secrets)", "trino")
+
+    def test_a_cte_name_is_not_mistaken_for_a_table(self):
+        check("WITH recent AS (SELECT * FROM orders) SELECT * FROM recent", "impala")
+
+    def test_empty_and_unparseable_sql_is_refused(self):
+        for sql in ("", "   ", "SELEC nonsense FROM"):
+            with self.assertRaises(BadRequest):
+                check(sql, "trino")
+
+
+if __name__ == "__main__":
+    unittest.main()
