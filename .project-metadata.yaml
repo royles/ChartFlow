@@ -1,0 +1,88 @@
+name: ChartFlow
+description: >
+  Cloudera AI application that turns a plain-English question into the right data
+  and the best chart. Connect Cloudera Data Warehouse (Impala or Trino), explore the
+  tables, then ask from the React UI or over MCP. An LLM and a judge model are optional.
+author: Christopher Royles
+specification_version: "1.0"
+prototype_version: "0.1"
+date: "2026-12-02"
+
+environment_variables:
+  CHARTFLOW_DATA_DIR:
+    default: "data"
+    description: Directory for the SQLite catalog, audit log, saved settings and the sample warehouse.
+    required: false
+  CDW_PASSWORD:
+    default: ""
+    description: Fallback workload password for data sources that have none saved.
+    required: false
+  CDW_JWT:
+    default: ""
+    description: Fallback JWT for data sources that use token authentication and have none saved.
+    required: false
+  AWS_ACCESS_KEY_ID:
+    default: ""
+    description: Optional AWS access key for Bedrock. Leave empty to use the runtime role.
+    required: false
+  AWS_SECRET_ACCESS_KEY:
+    default: ""
+    description: Optional AWS secret key for Bedrock.
+    required: false
+  AWS_SESSION_TOKEN:
+    default: ""
+    description: Optional session token for temporary AWS credentials.
+    required: false
+  AWS_REGION:
+    default: "us-east-1"
+    description: Default AWS region when the Models page does not set one.
+    required: false
+  OPENAI_API_KEY:
+    default: ""
+    description: Optional fallback API key for the OpenAI client API. The Models page can set one instead.
+    required: false
+  OPENAI_BASE_URL:
+    default: ""
+    description: Optional fallback base URL for an OpenAI-compatible server. Leave empty for api.openai.com.
+    required: false
+  CHARTFLOW_MAX_ROWS:
+    default: "5000"
+    description: Most rows one query may return.
+    required: false
+  CHARTFLOW_MCP_ALLOWED_HOSTS:
+    default: ""
+    description: >
+      Comma-separated Host headers allowed to call the MCP endpoint.
+      Loopback is always allowed. On Cloudera AI, leave this empty to accept
+      the application hostname assigned by the platform.
+    required: false
+
+runtimes:
+  - editor: Workbench
+    kernel: Python 3.11
+    edition: Standard
+
+tasks:
+  - type: create_job
+    name: Install Dependencies
+    entity_label: install_dependencies
+    script: scripts/install.py
+    kernel: python3
+    cpu: 1
+    memory: 2
+
+  - type: run_job
+    entity_label: install_dependencies
+
+  - type: start_application
+    name: ChartFlow
+    description: >
+      Chart UI, REST API, and MCP server. Binds to 127.0.0.1 and CDSW_APP_PORT.
+      Agents call the MCP endpoint at /mcp.
+    entity_label: chartflow
+    subdomain: chartflow
+    script: start.py
+    kernel: python3
+    cpu: 2
+    memory: 4
+    static_subdomain: true

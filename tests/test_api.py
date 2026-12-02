@@ -1,0 +1,192 @@
+"""End to end: REST, the built-in analyst with a fake LLM, the judge, audit, and MCP over HTTP."""
+
+import asyncio
+import base64
+import json
+import os
+import tempfile
+import time
+import unittest
+
+import httpx
+
+os.environ.setdefault("CHARTFLOW_DATA_DIR", tempfile.mkdtemp(prefix="chartflow-test-"))
+
+from tests import fake_openai
+from tests.helpers import Server, shared_app_server
+
+REVENUE_BY_MONTH = "SELECT date_trunc('month', order_date) AS month, SUM(revenue) AS revenue FROM orders GROUP BY 1 ORDER BY 1"
+PNG = b"\x89PNG"
+
+
+class ApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = shared_app_server()
+        cls.fake = Server(fake_openai.app).start()
+        cls.http = httpx.Client(base_url=cls.app.url, timeout=60)
+        cls.source = cls.http.get("/api/data-sources").json()["data_sources"][0]["id"]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.http.close()
+        cls.fake.stop()
+
+    def set_llm(self, on=True, judge="none"):
+        body = {
+            "openai": {"base_url": self.fake.url + "/v1", "api_key": "sk-test"},
+            "llm": {"provider": "openai" if on else "none", "model": "fake"},
+            "judge": {"provider": judge, "model": "fake"},
+        }
+        self.assertEqual(self.http.put("/api/models", json=body).status_code, 200, "models save")
+
+    def url(self, path):
+        return f"/api/data-sources/{self.source}{path}"
+
+    def test_sample_source_is_ready(self):
+        sources = self.http.get("/api/data-sources").json()["data_sources"]
+        self.assertEqual(sources[0]["name"], "Sample retail")
+        self.assertEqual(sources[0]["dialect"], "duckdb")
+        tables = self.http.get(self.url("/tables")).json()["tables"]
+        self.assertEqual({t["table"] for t in tables}, {"orders", "stores", "products", "customers"})
+
+    def test_explore_preview_and_values(self):
+        tables = {t["table"]: t for t in self.http.get(self.url("/tables")).json()["tables"]}
+        preview = self.http.get(self.url(f"/tables/{tables['orders']['id']}/preview")).json()
+        self.assertEqual(len(preview["rows"]), 25)
+        values = self.http.get(self.url(f"/tables/{tables['orders']['id']}/columns/channel")).json()
+        self.assertEqual({v[0] for v in values["values"]}, {"Store", "Online", "Click and collect"})
+
+    def test_find_data(self):
+        found = self.http.post(self.url("/find"), json={"question": "revenue by region"}).json()
+        self.assertIn(found["tables"][0]["table"], {"orders", "stores"})
+
+    def test_query_and_chart_choice_follows_data_shape(self):
+        out = self.http.post(self.url("/query"), json={"sql": REVENUE_BY_MONTH}).json()
+        self.assertEqual(out["chart"]["type"], "line")
+        chart = self.http.post(self.url("/chart"), json={"sql": "SELECT SUM(revenue) AS revenue FROM orders", "source": "ui"}).json()
+        self.assertEqual(chart["chart"]["type"], "kpi")
+        bars = self.http.post(
+            self.url("/chart"),
+            json={"sql": "SELECT s.region, SUM(o.revenue) AS revenue FROM orders o JOIN stores s USING (store_id) GROUP BY 1"},
+        ).json()
+        self.assertEqual(bars["chart"]["type"], "bar")
+        self.assertTrue(all(c["status"] != "fail" for c in bars["accessibility"]))
+
+    def test_sql_guard_blocks_writes_and_unknown_tables(self):
+        for sql in ("DROP TABLE orders", "SELECT 1; SELECT 2", "SELECT * FROM secret_table", "SELECT * FROM information_schema.tables"):
+            reply = self.http.post(self.url("/query"), json={"sql": sql})
+            self.assertEqual(reply.status_code, 400, sql)
+
+    def test_chart_images_and_csv(self):
+        made = self.http.post(self.url("/chart"), json={"sql": REVENUE_BY_MONTH}).json()
+        iid = made["interaction_id"]
+        png = self.http.get(f"/api/interactions/{iid}/image.png")
+        self.assertEqual(png.content[:4], PNG)
+        self.assertIn(b"<svg", self.http.get(f"/api/interactions/{iid}/image.svg").content)
+        rows = self.http.get(f"/api/interactions/{iid}/data.csv").text.splitlines()
+        self.assertEqual(rows[0], "month,revenue")
+        again = self.http.get(f"/api/interactions/{iid}/chart", params={"type": "area"}).json()
+        self.assertEqual(again["type"], "area")
+
+    def test_builder_writes_dialect_sql(self):
+        tables = {t["table"]: t for t in self.http.get(self.url("/tables")).json()["tables"]}
+        sql = self.http.post(
+            self.url("/builder"),
+            json={"table_id": tables["orders"]["id"], "measure": "revenue", "dimension": "order_date", "grain": "month"},
+        ).json()["sql"]
+        self.assertIn("date_trunc('month'", sql)
+        self.assertEqual(self.http.post(self.url("/query"), json={"sql": sql}).status_code, 200)
+
+    def test_ask_without_an_llm_explores(self):
+        self.set_llm(False)
+        out = self.http.post(self.url("/ask"), json={"question": "revenue by region", "source": "ui"}).json()
+        self.assertEqual(out["mode"], "explore")
+        self.assertTrue(out["tables"])
+
+    def test_ask_with_an_llm_draws_and_is_judged(self):
+        self.set_llm(True, judge="same")
+        out = self.http.post(self.url("/ask"), json={"question": "explore revenue by month", "source": "ui"}).json()
+        self.assertEqual(out["mode"], "llm")
+        self.assertEqual(out["chart"]["type"], "line")
+        self.assertEqual(out["chart"]["title"], "Revenue")
+        self.assertEqual([s["type"] for s in out["steps"]], ["sql", "final", "interpret"])
+        self.assertTrue(out["conversation_id"])
+        for _ in range(50):
+            item = self.http.get(f"/api/interactions/{out['interaction_id']}").json()
+            if item["review"]["status"] != "pending":
+                break
+            time.sleep(0.1)
+        self.assertEqual(item["review"]["status"], "done")
+        self.assertEqual(item["review"]["llm"]["sql"]["score"], 4)
+        chat = self.http.get(f"/api/conversations/{out['conversation_id']}").json()
+        self.assertEqual(len(chat["turns"]), 1)
+
+    def test_ask_retries_after_a_failed_query(self):
+        self.set_llm(True)
+        out = self.http.post(self.url("/ask"), json={"question": "broken revenue by month"}).json()
+        self.assertEqual(out["mode"], "llm")
+        self.assertEqual(out["steps"][0]["type"], "final")
+        self.assertIn("error", out["steps"][0])
+
+    def test_ask_cannot_escape_the_guard(self):
+        self.set_llm(True)
+        reply = self.http.post(self.url("/ask"), json={"question": "unsafe"})
+        self.assertEqual(reply.status_code, 400)
+        errors = self.http.get("/api/audit").json()["items"]
+        self.assertEqual(errors[0]["mode"], "error")
+
+    def test_feedback_and_audit_export(self):
+        made = self.http.post(self.url("/chart"), json={"sql": REVENUE_BY_MONTH}).json()
+        iid = made["interaction_id"]
+        bad = self.http.post(f"/api/interactions/{iid}/feedback", json={"rating": "down", "reason": "nonsense"})
+        self.assertEqual(bad.status_code, 400)
+        ok = self.http.post(f"/api/interactions/{iid}/feedback", json={"rating": "down", "reason": "wrong_chart", "comment": "=cmd"})
+        self.assertEqual(ok.json()["rating"], "down")
+        csv_text = self.http.get("/api/audit/export", params={"format": "csv"}).text
+        self.assertIn("wrong_chart", csv_text)
+        self.assertIn("'=cmd", csv_text)
+
+    def test_models_never_return_secrets(self):
+        self.set_llm(True)
+        text = self.http.get("/api/models").text
+        self.assertNotIn("sk-test", text)
+        test = self.http.post("/api/models/test", json={"role": "llm"}).json()
+        self.assertTrue(test["ok"])
+
+    def test_agent_tester_matches_mcp_tool_shapes(self):
+        reply = self.http.post("/api/agent/call", json={"tool": "render_chart", "arguments": {"data_source": self.source, "sql": REVENUE_BY_MONTH}})
+        body = reply.json()
+        self.assertEqual(body["content"][0]["type"], "image")
+        self.assertEqual(base64.b64decode(body["content"][0]["data"])[:4], PNG)
+        self.assertEqual(body["data"]["chart"]["type"], "line")
+        missing = self.http.post("/api/agent/call", json={"tool": "render_chart", "arguments": {"data_source": self.source}})
+        self.assertEqual(missing.status_code, 400)
+
+    def test_mcp_tools_over_http(self):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+
+        async def run():
+            async with streamable_http_client(f"{self.app.url}/mcp") as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    names = {tool.name for tool in (await session.list_tools()).tools}
+                    listed = await session.call_tool("list_data_sources", {})
+                    described = await session.call_tool("describe_data_source", {"data_source": self.source})
+                    drawn = await session.call_tool("render_chart", {"data_source": self.source, "sql": REVENUE_BY_MONTH})
+                    refused = await session.call_tool("run_query", {"data_source": self.source, "sql": "DELETE FROM orders"})
+                    return names, listed, described, drawn, refused
+
+        names, listed, described, drawn, refused = asyncio.run(run())
+        self.assertTrue({"render_chart", "describe_data_source", "run_query", "ask_for_chart", "rate_chart"} <= names)
+        self.assertEqual(json.loads(listed.content[0].text)["data_sources"][0]["name"], "Sample retail")
+        self.assertIn("orders", described.content[0].text)
+        kinds = [item.type for item in drawn.content]
+        self.assertEqual(kinds, ["image", "text"])
+        self.assertEqual(json.loads(drawn.content[1].text)["chart"]["type"], "line")
+        self.assertTrue(refused.is_error)
+
+
+if __name__ == "__main__":
+    unittest.main()

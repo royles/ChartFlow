@@ -1,0 +1,389 @@
+"""Connect to a data warehouse through SQLAlchemy and run read-only queries.
+
+Kinds of data source:
+
+- impala: a Cloudera Data Warehouse Impala virtual warehouse (impyla dialect, HTTP and TLS,
+  LDAP or JWT). Instead of credentials it can use a Cloudera AI Data Connection by name.
+- trino: a Trino coordinator (trino dialect, HTTPS, basic or JWT).
+- sample: the bundled DuckDB retail warehouse, for trying the app without a warehouse.
+
+Passwords and tokens are kept in `connections.json` (mode 0600) in the data directory
+and are never returned by the API. CDW_PASSWORD and CDW_JWT are used when nothing is saved.
+"""
+
+import hashlib
+import json
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+
+from sqlalchemy import create_engine
+from sqlalchemy.engine import URL, Engine
+
+from backend import dialects
+from backend.datashape import column_dtype, jsonable
+from backend.errors import BadRequest
+from backend.settings import data_dir
+
+KINDS = {
+    "impala": {"label": "Cloudera Data Warehouse: Impala", "dialect": "impala"},
+    "trino": {"label": "Trino", "dialect": "trino"},
+    "sample": {"label": "Sample retail warehouse (DuckDB)", "dialect": "duckdb"},
+}
+
+_lock = threading.Lock()
+_engines: dict[str, tuple[str, Engine]] = {}
+_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="warehouse")
+
+
+# --- secrets ---------------------------------------------------------------------------------
+
+def _secrets_path():
+    return data_dir() / "connections.json"
+
+
+def _load_secrets() -> dict:
+    try:
+        return json.loads(_secrets_path().read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def _save_secrets(values: dict) -> None:
+    path = _secrets_path()
+    temp = path.with_suffix(".tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump(values, handle, indent=2)
+    os.replace(temp, path)
+
+
+def get_secrets(source_id: str) -> dict:
+    return dict(_load_secrets().get(source_id, {}))
+
+
+def set_secrets(source_id: str, update: dict, clear: list[str] | None = None) -> None:
+    """Blank values keep what is saved. `clear` names the secrets to remove."""
+    with _lock:
+        everything = _load_secrets()
+        current = everything.get(source_id, {})
+        for key in ("password", "token"):
+            value = str(update.get(key) or "").strip()
+            if value:
+                current[key] = value
+        for key in clear or []:
+            current.pop(key, None)
+        if current:
+            everything[source_id] = current
+        else:
+            everything.pop(source_id, None)
+        _save_secrets(everything)
+
+
+def forget(source_id: str) -> None:
+    with _lock:
+        everything = _load_secrets()
+        if everything.pop(source_id, None) is not None:
+            _save_secrets(everything)
+        cached = _engines.pop(source_id, None)
+    if cached:
+        cached[1].dispose()
+
+
+def secrets_status(source_id: str) -> dict:
+    saved = get_secrets(source_id)
+    return {
+        "password_set": bool(saved.get("password") or os.environ.get("CDW_PASSWORD")),
+        "token_set": bool(saved.get("token") or os.environ.get("CDW_JWT")),
+    }
+
+
+# --- engines ---------------------------------------------------------------------------------
+
+def default_schema(kind: str, config: dict) -> str:
+    if kind == "impala":
+        return str(config.get("database") or "default")
+    if kind == "trino":
+        return str(config.get("schema") or "")
+    return "main"
+
+
+def schemas_of(kind: str, config: dict) -> list[str]:
+    chosen = [str(item).strip() for item in config.get("schemas") or [] if str(item).strip()]
+    return chosen or ([default_schema(kind, config)] if default_schema(kind, config) else [])
+
+
+def check_config(kind: str, config: dict) -> dict:
+    """Normalise and validate a connection form. Raises BadRequest for anything unusable."""
+    if kind not in KINDS:
+        raise BadRequest(f"kind must be one of: {', '.join(KINDS)}.")
+    if kind == "sample":
+        return {}
+    text = {key: str(config.get(key) or "").strip() for key in ("host", "database", "catalog", "schema", "http_path", "username", "data_connection")}
+    if kind == "impala" and text["data_connection"]:
+        out = {"data_connection": text["data_connection"], "database": text["database"]}
+    else:
+        if not text["host"]:
+            raise BadRequest("Enter the host name of the warehouse.")
+        if "://" in text["host"] or "/" in text["host"]:
+            raise BadRequest("The host is a name such as coordinator-abc.example.com, without https:// or a path.")
+        out = {"host": text["host"], "database": text["database"], "username": text["username"]}
+    try:
+        out["port"] = int(config.get("port") or 443)
+    except (TypeError, ValueError):
+        raise BadRequest("The port must be a number.") from None
+    if kind == "impala":
+        out["http_path"] = text["http_path"] or "cliservice"
+        out["auth"] = str(config.get("auth") or "ldap")
+        if out["auth"] not in ("ldap", "jwt", "none"):
+            raise BadRequest("Impala authentication must be ldap, jwt or none.")
+        out["use_ssl"] = bool(config.get("use_ssl", True))
+    else:
+        out["catalog"] = text["catalog"]
+        out["schema"] = text["schema"]
+        out["auth"] = str(config.get("auth") or "basic")
+        if out["auth"] not in ("basic", "jwt", "none"):
+            raise BadRequest("Trino authentication must be basic, jwt or none.")
+        out["use_ssl"] = bool(config.get("use_ssl", True))
+        if not out["catalog"]:
+            raise BadRequest("Enter the Trino catalog.")
+        if not out["username"] and out["auth"] != "jwt":
+            raise BadRequest("Enter the user name.")
+    out["verify_ssl"] = bool(config.get("verify_ssl", True))
+    schemas = config.get("schemas")
+    if isinstance(schemas, str):
+        schemas = [part.strip() for part in schemas.split(",")]
+    out["schemas"] = [str(item).strip() for item in (schemas or []) if str(item).strip()]
+    for value in [out.get("database"), out.get("catalog"), out.get("schema"), *out["schemas"]]:
+        if value and not dialects.safe_identifier(value):
+            raise BadRequest(f"{value!r} is not a plain database, catalog or schema name.")
+    return out
+
+
+def _fingerprint(kind: str, config: dict, secrets: dict) -> str:
+    return hashlib.sha256(json.dumps([kind, config, secrets], sort_keys=True).encode()).hexdigest()
+
+
+def build_engine(kind: str, config: dict, secrets: dict, source_id: str = "") -> Engine:
+    if kind == "sample":
+        from backend import sample_warehouse
+
+        path = sample_warehouse.ensure()
+        return create_engine(f"duckdb:///{path}", connect_args={"read_only": True})
+    password = secrets.get("password") or os.environ.get("CDW_PASSWORD", "")
+    token = secrets.get("token") or os.environ.get("CDW_JWT", "")
+    if kind == "impala":
+        if config.get("data_connection"):
+            return _data_connection_engine(config["data_connection"])
+        args: dict = {"use_http_transport": True, "http_path": config.get("http_path") or "cliservice", "use_ssl": config.get("use_ssl", True)}
+        if config.get("use_ssl", True):
+            args["verify_cert"] = config.get("verify_ssl", True)
+        auth = config.get("auth", "ldap")
+        if auth == "ldap":
+            if not (config.get("username") and password):
+                raise BadRequest("Impala LDAP sign-in needs a user name and the workload password.")
+            args["auth_mechanism"] = "LDAP"
+        elif auth == "jwt":
+            if not token:
+                raise BadRequest("Impala JWT sign-in needs a token.")
+            args.update(auth_mechanism="JWT", jwt=token)
+        else:
+            args["auth_mechanism"] = "NOSASL"
+        url = URL.create(
+            "impala", host=config["host"], port=config["port"], database=config.get("database") or "default",
+            username=config.get("username") or None, password=password if auth == "ldap" else None,
+        )
+        return create_engine(url, connect_args=args, pool_pre_ping=True, pool_size=4, max_overflow=2, pool_recycle=900)
+    if kind == "trino":
+        auth = config.get("auth", "basic")
+        database = config["catalog"] + (f"/{config['schema']}" if config.get("schema") else "")
+        query: dict = {}
+        if auth == "jwt":
+            if not token:
+                raise BadRequest("Trino JWT sign-in needs a token.")
+            query["access_token"] = token
+        elif auth == "basic" and not password:
+            raise BadRequest("Trino basic sign-in needs a password.")
+        url = URL.create(
+            "trino", host=config["host"], port=config["port"], database=database,
+            username=config.get("username") or ("token" if auth == "jwt" else None),
+            password=password if auth == "basic" else None, query=query,
+        )
+        connect_args = {"http_scheme": "https" if config.get("use_ssl", True) else "http", "verify": config.get("verify_ssl", True)}
+        return create_engine(url, connect_args=connect_args, pool_pre_ping=True, pool_size=4, max_overflow=2, pool_recycle=900)
+    raise BadRequest(f"Unknown kind {kind!r}.")
+
+
+def _data_connection_engine(name: str) -> Engine:
+    try:
+        import cml.data_v1 as cmldata  # only present inside a Cloudera AI runtime
+    except ImportError as exc:
+        raise BadRequest("Cloudera AI Data Connections are only available when the app runs inside Cloudera AI.") from exc
+    try:
+        connection = cmldata.get_connection(name)
+    except Exception as exc:
+        raise BadRequest(f"Could not open the Cloudera AI data connection {name!r}: {exc}") from exc
+    return create_engine("impala://", creator=lambda: connection.get_base_connection())
+
+
+def engine_for(source: dict) -> Engine:
+    secrets = get_secrets(source["id"])
+    config = source["config"] or {}
+    fingerprint = _fingerprint(source["kind"], config, secrets)
+    with _lock:
+        cached = _engines.get(source["id"])
+        if cached and cached[0] == fingerprint:
+            return cached[1]
+    engine = build_engine(source["kind"], config, secrets, source["id"])
+    with _lock:
+        old = _engines.get(source["id"])
+        _engines[source["id"]] = (fingerprint, engine)
+    if old:
+        old[1].dispose()
+    return engine
+
+
+# --- running SQL -----------------------------------------------------------------------------
+
+def _execute(engine: Engine, sql: str, max_rows: int, holder: dict) -> dict:
+    with engine.connect() as conn:
+        result = conn.exec_driver_sql(sql)
+        holder["cursor"] = getattr(result, "cursor", None)
+        if not result.returns_rows:
+            return {"columns": [], "rows": [], "truncated": False}
+        names = [str(name) for name in result.keys()]
+        fetched = result.fetchmany(max_rows + 1)
+        result.close()
+    truncated = len(fetched) > max_rows
+    fetched = fetched[:max_rows]
+    columns = [{"name": name, "dtype": column_dtype([row[i] for row in fetched])} for i, name in enumerate(names)]
+    rows = [[jsonable(value) for value in row] for row in fetched]
+    return {"columns": columns, "rows": rows, "truncated": truncated}
+
+
+def run(source: dict, sql: str, max_rows: int, timeout: int = 0) -> dict:
+    """Run one query and return {columns: [{name, dtype}], rows, truncated, elapsed_ms}."""
+    engine = engine_for(source)
+    started = time.monotonic()
+    holder: dict = {}
+    future = _pool.submit(_execute, engine, sql, max_rows, holder)
+    try:
+        out = future.result(timeout=timeout or None)
+    except FutureTimeout:
+        cursor = holder.get("cursor")
+        for name in ("cancel", "cancel_operation"):
+            action = getattr(cursor, name, None)
+            if callable(action):
+                try:
+                    action()
+                except Exception:
+                    pass
+                break
+        raise BadRequest(f"The query ran for more than {timeout} seconds and was cancelled. Aggregate or filter it further.") from None
+    except BadRequest:
+        raise
+    except Exception as exc:
+        raise BadRequest(f"The warehouse rejected the query: {_clean_error(exc)}") from exc
+    out["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+    return out
+
+
+def _clean_error(exc: Exception) -> str:
+    text = str(getattr(exc, "orig", None) or exc)
+    text = " ".join(text.split())
+    return text[:600]
+
+
+def test(kind: str, config: dict, secrets: dict) -> dict:
+    """Open a connection and run SELECT 1. A failure is a normal result, not an HTTP error."""
+    started = time.monotonic()
+    engine = None
+    try:
+        engine = build_engine(kind, config, secrets)
+        future = _pool.submit(lambda: _scalar(engine, "SELECT 1"))
+        future.result(timeout=30)
+        return {"ok": True, "latency_ms": int((time.monotonic() - started) * 1000), "detail": f"Connected to {KINDS[kind]['label']}."}
+    except FutureTimeout:
+        return {"ok": False, "latency_ms": 30000, "detail": "No answer within 30 seconds. Check the host, port and network access."}
+    except Exception as exc:
+        return {"ok": False, "latency_ms": int((time.monotonic() - started) * 1000), "detail": _redact(_clean_error(exc), secrets)}
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+def _redact(text: str, secrets: dict) -> str:
+    for value in list(secrets.values()) + [os.environ.get("CDW_PASSWORD", ""), os.environ.get("CDW_JWT", "")]:
+        if value:
+            text = text.replace(value, "***")
+    return text
+
+
+def _scalar(engine: Engine, sql: str):
+    with engine.connect() as conn:
+        return conn.exec_driver_sql(sql).fetchone()
+
+
+# --- discovery -------------------------------------------------------------------------------
+
+def _rows(engine: Engine, sql: str) -> list[tuple]:
+    try:
+        with engine.connect() as conn:
+            return [tuple(row) for row in conn.exec_driver_sql(sql).fetchall()]
+    except Exception as exc:
+        raise BadRequest(f"The warehouse rejected the request: {_clean_error(exc)}") from exc
+
+
+def list_schemas(source: dict) -> list[str]:
+    engine, kind, config = engine_for(source), source["kind"], source["config"] or {}
+    if kind == "impala":
+        names = [str(row[0]) for row in _rows(engine, "SHOW DATABASES")]
+    elif kind == "trino":
+        names = [str(row[0]) for row in _rows(engine, f"SHOW SCHEMAS FROM {dialects.quote(config['catalog'], 'trino')}")]
+    else:
+        names = [str(row[0]) for row in _rows(engine, "SELECT schema_name FROM information_schema.schemata")]
+    hidden = {"information_schema", "sys", "pg_catalog", "_impala_builtins"}
+    return sorted(name for name in names if name.lower() not in hidden)
+
+
+def list_tables(source: dict, schema: str) -> list[str]:
+    engine, kind, config = engine_for(source), source["kind"], source["config"] or {}
+    if not dialects.safe_identifier(schema):
+        raise BadRequest(f"{schema!r} is not a plain schema name.")
+    if kind == "impala":
+        sql = f"SHOW TABLES IN {dialects.quote(schema, 'impala')}"
+        return sorted(str(row[0]) for row in _rows(engine, sql))
+    if kind == "trino":
+        sql = f"SHOW TABLES FROM {dialects.qualified('trino', config['catalog'], schema)}"
+        return sorted(str(row[0]) for row in _rows(engine, sql))
+    rows = _rows(engine, f"SELECT table_name FROM information_schema.tables WHERE table_schema = '{schema}' ORDER BY 1")
+    return [str(row[0]) for row in rows]
+
+
+def describe_table(source: dict, schema: str, table: str) -> list[dict]:
+    """[{name, type, comment}] for one table."""
+    engine, kind, config = engine_for(source), source["kind"], source["config"] or {}
+    for part in (schema, table):
+        if not dialects.safe_identifier(part):
+            raise BadRequest(f"{part!r} is not a plain name.")
+    if kind == "impala":
+        rows = _rows(engine, f"DESCRIBE {dialects.qualified('impala', schema, table)}")
+        return [{"name": str(r[0]), "type": str(r[1]), "comment": str(r[2] or "") if len(r) > 2 else ""} for r in rows]
+    if kind == "trino":
+        rows = _rows(engine, f"SHOW COLUMNS FROM {dialects.qualified('trino', config['catalog'], schema, table)}")
+        return [{"name": str(r[0]), "type": str(r[1]), "comment": str(r[3] or "") if len(r) > 3 else ""} for r in rows]
+    rows = _rows(
+        engine,
+        "SELECT column_name, data_type FROM information_schema.columns "
+        f"WHERE table_schema = '{schema}' AND table_name = '{table}' ORDER BY ordinal_position",
+    )
+    return [{"name": str(r[0]), "type": str(r[1]), "comment": ""} for r in rows]
+
+
+def qualified_name(source: dict, schema: str, table: str) -> str:
+    """The name to use in SQL, with the quoting of the source's dialect."""
+    kind, config, dialect = source["kind"], source["config"] or {}, source["dialect"]
+    if kind == "trino":
+        return dialects.qualified(dialect, config["catalog"], schema, table)
+    return dialects.qualified(dialect, schema, table)

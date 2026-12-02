@@ -1,0 +1,365 @@
+"""FastAPI application: JSON API, React UI, and the MCP endpoint."""
+
+import base64
+import csv
+import io
+import json
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse, Response
+
+from backend import accesslog, advanced, audit, chats, charts, judge, model_settings, model_test, progress, service, tools, warehouse
+from backend.errors import BadRequest, NotFound
+from backend.mcp_server import mcp, transport_security
+from backend.settings import ROOT, audit_retention_days
+
+DIST = ROOT / "frontend" / "dist"
+
+accesslog.install()
+advanced.apply()
+
+# The MCP route is registered on this app, not mounted under a sub-path.
+# A Starlette Mount only matches /mcp/ (with a slash). MCP clients post to /mcp.
+mcp_app = mcp.streamable_http_app(
+    streamable_http_path="/mcp",
+    json_response=True,
+    stateless_http=True,
+    transport_security=transport_security(),
+    host="127.0.0.1",
+)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # A mounted Starlette app does not run its own lifespan. The session
+    # manager has to be started here or every MCP request fails.
+    _call_quietly(lambda: audit.purge(audit_retention_days()))
+    _call_quietly(service.ensure_sample)
+    async with mcp.session_manager.run():
+        yield
+
+
+app = FastAPI(title="ChartFlow", lifespan=lifespan, redirect_slashes=False)
+for route in mcp_app.routes:
+    app.router.routes.insert(0, route)
+
+
+def _call_quietly(func) -> None:
+    try:
+        func()
+    except Exception:
+        logging.getLogger("chartflow").exception("Startup task failed")
+
+
+def _call(func):
+    try:
+        return func()
+    except BadRequest as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {"status": "ok", "mcp_path": "/mcp"}
+
+
+# --- models and settings ----------------------------------------------------------------------
+
+@app.get("/api/models")
+def get_models() -> dict:
+    return model_settings.public(model_settings.load())
+
+
+@app.put("/api/models")
+def put_models(payload: dict) -> dict:
+    return _call(lambda: model_settings.save_update(payload))
+
+
+@app.post("/api/models/test")
+def test_model(payload: dict) -> dict:
+    return _call(lambda: model_test.run(str(payload.get("role") or ""), payload.get("settings") or {}))
+
+
+@app.get("/api/advanced")
+def advanced_settings() -> dict:
+    return advanced.public()
+
+
+@app.put("/api/advanced")
+def advanced_save(payload: dict) -> dict:
+    return _call(lambda: advanced.update(payload))
+
+
+# --- agents (MCP) -----------------------------------------------------------------------------
+
+@app.get("/api/agent")
+def agent() -> dict:
+    return {"mcp_path": "/mcp", "transport": "streamable-http", "tools": tools.public_catalog()}
+
+
+@app.post("/api/agent/call")
+def agent_call(payload: dict) -> dict:
+    """Run a tool the way an MCP client would, so it can be tried from the Agents page."""
+    reply = _call(lambda: tools.call(str(payload.get("tool") or ""), payload.get("arguments") or {}))
+    content = [{"type": "text", "text": json.dumps(reply.data, ensure_ascii=False, default=str)}]
+    if reply.png:
+        content.insert(0, {"type": "image", "mimeType": "image/png", "data": base64.b64encode(reply.png).decode()})
+    return {"content": content, "data": reply.data}
+
+
+# --- data sources -----------------------------------------------------------------------------
+
+@app.get("/api/kinds")
+def kinds() -> dict:
+    return {"kinds": [{"id": key, **value} for key, value in warehouse.KINDS.items()]}
+
+
+@app.get("/api/data-sources")
+def list_data_sources() -> dict:
+    return {"data_sources": service.list_data_sources()}
+
+
+@app.post("/api/data-sources", status_code=201)
+def create_data_source(payload: dict) -> dict:
+    return _call(lambda: service.create_data_source(payload))
+
+
+@app.post("/api/data-sources/test")
+def test_connection(payload: dict) -> dict:
+    return _call(lambda: service.test_connection(payload))
+
+
+@app.get("/api/data-sources/{ref}")
+def get_data_source(ref: str) -> dict:
+    return _call(lambda: service.get_data_source(ref))
+
+
+@app.patch("/api/data-sources/{ref}")
+def update_data_source(ref: str, payload: dict) -> dict:
+    return _call(lambda: service.update_data_source(ref, payload))
+
+
+@app.delete("/api/data-sources/{ref}", status_code=204)
+def delete_data_source(ref: str) -> None:
+    _call(lambda: service.delete_data_source(ref))
+
+
+@app.post("/api/data-sources/{ref}/refresh")
+def refresh_catalog(ref: str, x_upload_id: str = Header(default="", max_length=100)) -> dict:
+    return _call(lambda: service.refresh_catalog(ref, x_upload_id))
+
+
+@app.get("/api/progress/{job_id}")
+def job_progress(job_id: str) -> dict:
+    job = progress.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Nothing is in progress under that id.")
+    return job
+
+
+@app.get("/api/data-sources/{ref}/schemas")
+def list_schemas(ref: str) -> dict:
+    return _call(lambda: {"schemas": warehouse.list_schemas(service.resolve(ref))})
+
+
+@app.get("/api/data-sources/{ref}/tables")
+def list_tables(ref: str) -> dict:
+    return _call(lambda: {"tables": service.list_tables(ref)})
+
+
+@app.post("/api/data-sources/{ref}/tables/all")
+def set_all_tables(ref: str, payload: dict) -> dict:
+    return _call(lambda: {"tables": service.set_all_tables(ref, bool(payload.get("included")))})
+
+
+@app.patch("/api/data-sources/{ref}/tables/{table_id}")
+def update_table(ref: str, table_id: str, payload: dict) -> dict:
+    return _call(lambda: service.update_table(ref, table_id, payload))
+
+
+@app.get("/api/data-sources/{ref}/tables/{table_id}/preview")
+def table_preview(ref: str, table_id: str, rows: int = 25) -> dict:
+    return _call(lambda: service.table_preview(ref, table_id, rows))
+
+
+@app.get("/api/data-sources/{ref}/tables/{table_id}/columns/{column}")
+def column_values(ref: str, table_id: str, column: str) -> dict:
+    return _call(lambda: service.column_values(ref, table_id, column))
+
+
+@app.post("/api/data-sources/{ref}/find")
+def find_data(ref: str, payload: dict) -> dict:
+    return _call(lambda: service.find_data(ref, str(payload.get("question") or ""), int(payload.get("limit") or 6)))
+
+
+@app.post("/api/data-sources/{ref}/query")
+def run_query(ref: str, payload: dict) -> dict:
+    return _call(lambda: service.run_query(ref, str(payload.get("sql") or ""), int(payload.get("max_rows") or 0)))
+
+
+@app.post("/api/data-sources/{ref}/chart")
+def make_chart(ref: str, payload: dict) -> dict:
+    source = "ui" if payload.get("source") == "ui" else "api"
+    hint = {key: payload.get(key) for key in ("type", "x", "y", "color", "title")}
+    return _call(lambda: service.make_chart(ref, str(payload.get("sql") or ""), hint, str(payload.get("question") or ""), source))
+
+
+@app.post("/api/data-sources/{ref}/builder")
+def build_query(ref: str, payload: dict) -> dict:
+    return _call(lambda: service.build_query(ref, payload))
+
+
+@app.post("/api/data-sources/{ref}/ask")
+def ask(ref: str, payload: dict) -> dict:
+    source = "ui" if payload.get("source") == "ui" else "api"
+    return _call(lambda: service.ask(ref, str(payload.get("question") or ""), source, str(payload.get("conversation_id") or "")))
+
+
+@app.get("/api/data-sources/{ref}/conversations")
+def list_conversations(ref: str) -> dict:
+    return _call(lambda: {"conversations": chats.list_for_source(service.resolve(ref)["id"])})
+
+
+# --- chats, answers, review, audit ------------------------------------------------------------
+
+@app.get("/api/conversations/{conversation_id}")
+def get_conversation(conversation_id: str) -> dict:
+    return _call(lambda: chats.get(conversation_id))
+
+
+@app.delete("/api/conversations/{conversation_id}", status_code=204)
+def delete_conversation(conversation_id: str) -> None:
+    _call(lambda: chats.delete(conversation_id))
+
+
+@app.get("/api/interactions/{interaction_id}")
+def interaction(interaction_id: str) -> dict:
+    return _call(lambda: audit.get(interaction_id))
+
+
+@app.post("/api/interactions/{interaction_id}/feedback")
+def feedback(interaction_id: str, payload: dict) -> dict:
+    return _call(
+        lambda: audit.rate(interaction_id, str(payload.get("rating") or ""), str(payload.get("reason") or ""), str(payload.get("comment") or ""))
+    )
+
+
+@app.post("/api/interactions/{interaction_id}/review")
+def review(interaction_id: str) -> dict:
+    return _call(lambda: judge.review_now(interaction_id))
+
+
+@app.get("/api/interactions/{interaction_id}/chart")
+def rechart(interaction_id: str, type: str = "auto", x: str = "", y: str = "", color: str = "") -> dict:
+    return _call(lambda: service.rechart(interaction_id, type, {"x": x, "y": y, "color": color}))
+
+
+@app.get("/api/interactions/{interaction_id}/image.{ext}")
+def chart_image(interaction_id: str, ext: str) -> Response:
+    if ext not in ("png", "svg"):
+        raise HTTPException(status_code=404, detail="Not found.")
+    row = _call(lambda: audit.get_row(interaction_id))
+    spec = (row.get("chart") or {}).get("spec")
+    if not spec:
+        raise HTTPException(status_code=404, detail="That answer has no chart to download.")
+    try:
+        body = charts.render_png(spec) if ext == "png" else charts.render_svg(spec)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"The chart could not be rendered: {exc}") from exc
+    media = "image/png" if ext == "png" else "image/svg+xml"
+    return Response(body, media_type=media, headers={"Content-Disposition": f'attachment; filename="chart-{interaction_id[:8]}.{ext}"'})
+
+
+@app.get("/api/interactions/{interaction_id}/data.csv")
+def data_csv(interaction_id: str) -> Response:
+    row = _call(lambda: audit.get_row(interaction_id))
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow([c["name"] for c in row.get("result_columns") or []])
+    for values in row.get("result_rows") or []:
+        writer.writerow([_cell(value) for value in values])
+    return Response(out.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="data-{interaction_id[:8]}.csv"'})
+
+
+def _cell(value):
+    # A leading = + - @ makes spreadsheets run the cell as a formula.
+    return f"'{value}" if isinstance(value, str) and value[:1] in ("=", "+", "-", "@") else value
+
+
+@app.get("/api/audit")
+def audit_list(source_id: str = "", rating: str = "", reviewed: str = "", limit: int = 50, offset: int = 0) -> dict:
+    return _call(lambda: audit.list_items(source_id, rating, reviewed, limit, offset))
+
+
+@app.get("/api/audit/export")
+def audit_export(source_id: str = "", format: str = "jsonl") -> Response:
+    if format not in ("jsonl", "csv"):
+        raise HTTPException(status_code=400, detail="format must be jsonl or csv.")
+    items = list(audit.export(source_id))
+    if format == "jsonl":
+        body = "".join(json.dumps(item, ensure_ascii=False, default=str) + "\n" for item in items)
+        media = "application/x-ndjson"
+    else:
+        body, media = _audit_csv(items), "text/csv"
+    return Response(body, media_type=media, headers={"Content-Disposition": f'attachment; filename="chartflow-audit.{format}"'})
+
+
+_CSV_COLUMNS = (
+    "id", "created_at", "source", "source_name", "dialect", "question", "mode", "sql", "chart_type", "narrative", "row_count",
+    "llm_provider", "llm_model", "rating", "rating_reason", "rating_comment", "sql_score", "chart_score", "narrative_supported",
+    "judge_summary", "elapsed_ms", "error",
+)
+
+
+def _audit_csv(items: list[dict]) -> str:
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(_CSV_COLUMNS)
+    for item in items:
+        llm = (item.get("review") or {}).get("llm") or {}
+        flat = {
+            **item, "rating": item["feedback"]["rating"], "rating_reason": item["feedback"]["reason"], "rating_comment": item["feedback"]["comment"],
+            "sql_score": (llm.get("sql") or {}).get("score"), "chart_score": (llm.get("chart") or {}).get("score"),
+            "narrative_supported": (llm.get("narrative") or {}).get("supported"), "judge_summary": llm.get("summary"),
+        }
+        writer.writerow([_cell(flat.get(column)) for column in _CSV_COLUMNS])
+    return out.getvalue()
+
+
+# --- the UI -----------------------------------------------------------------------------------
+
+@app.get("/")
+def index():
+    page = DIST / "index.html"
+    if page.is_file():
+        return FileResponse(page)
+    return {"message": "ChartFlow API is running. Build frontend/ to serve the UI.", "mcp_path": "/mcp"}
+
+
+@app.get("/{asset_path:path}")
+def frontend(asset_path: str):
+    if asset_path.startswith("api") or asset_path == "mcp" or asset_path.startswith("mcp/"):
+        raise HTTPException(status_code=404, detail="Not found.")
+    candidate = _safe_file(asset_path)
+    if candidate is not None:
+        return FileResponse(candidate)
+    if "." in Path(asset_path).name:
+        raise HTTPException(status_code=404, detail="Not found.")
+    page = DIST / "index.html"
+    if page.is_file():
+        return FileResponse(page)
+    raise HTTPException(status_code=404, detail="Not found.")
+
+
+def _safe_file(asset_path: str) -> Path | None:
+    if not asset_path or ".." in asset_path.split("/"):
+        return None
+    candidate = (DIST / asset_path).resolve()
+    if not str(candidate).startswith(str(DIST.resolve())):
+        return None
+    return candidate if candidate.is_file() else None

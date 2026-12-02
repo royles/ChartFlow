@@ -1,0 +1,228 @@
+"""The built-in analyst: turn a question into SQL and a chart choice, then explain the result.
+
+It works as a short loop. At each step the LLM replies with one JSON action:
+
+- describe: read the columns and sample rows of other tables in the catalog
+- sql: run a small exploratory query (distinct values, date range) and see the rows
+- final: the query to chart, plus the chart the question asks for, if it names one
+
+When the final query runs, a last call reads the result and writes the answer in
+words. The chart itself is chosen by `charts.plan_chart` from the shape of the
+result, so a suggestion here is only a hint.
+"""
+
+import json
+import re
+from collections.abc import Callable
+
+from backend import catalog, dialects, models
+from backend.errors import BadRequest
+
+PREVIEW_ROWS = 10
+
+_PROMPT = """You are a careful data analyst. You answer a question by writing ONE SQL query whose result can be charted.
+
+{rules}
+
+Data source: {name} ({dialect_label}).
+Tables you can use (use these names exactly as written):
+
+{schema}
+{joins}{others}{history}
+Question: {question}
+
+Reply with ONE JSON object and nothing else. Choose an action:
+{{"action": "describe", "tables": ["schema.table"]}}  read other tables listed above that you have not seen in detail
+{{"action": "sql", "purpose": "why", "sql": "SELECT ..."}}  run an exploratory query, e.g. distinct values of a column or a date range. At most {preview} rows come back.
+{{"action": "final", "sql": "SELECT ...", "chart": {{"type": "auto", "x": null, "y": null, "color": null, "title": "short title"}}, "assumptions": ["..."]}}  the query to chart
+
+Rules for the final query:
+- One read-only SELECT (a WITH clause is fine) using only the tables above, in the SQL dialect above.
+- Aggregate in SQL so each row is one point to plot: a time or category column, then the measure(s). Add one more category column only to split into coloured series.
+- Give every output column a short snake_case alias. Do not return unused columns, ids or free text.
+- For a time series, truncate dates to the grain asked for (or month if unspecified) and ORDER BY the date.
+- For rankings, ORDER BY the measure DESC and LIMIT 10 unless the question says otherwise.
+- If a filter value is uncertain (spelling, case), check it with an exploratory query first.
+- Leave chart.type as "auto" unless the question names a chart type (bar, line, pie, scatter, heatmap, table...). The app picks the best chart for the data it gets back.
+- State any assumption you made (date range, metric definition) in "assumptions".
+"""
+
+_INTERPRET = """You are explaining a chart to a business reader.
+
+Question: {question}
+SQL: {sql}
+Result: {count} rows{truncated}. Columns: {columns}
+First rows:
+{rows}
+
+The app drew: {chart}.
+{assumptions}
+Reply with ONE JSON object and nothing else:
+{{"narrative": "Two to four sentences. Start with the direct answer, quoting the key numbers. Then one notable pattern or caveat. Use only numbers that appear in the result. Say so if the result is empty or truncated.", "title": "A clear chart title of at most 70 characters"}}"""
+
+
+def parse_json(text: str) -> dict:
+    """The first JSON object in a model reply, even inside a code fence or after some words."""
+    cleaned = re.sub(r"^```(?:json)?|```$", "", str(text or "").strip(), flags=re.MULTILINE).strip()
+    start = cleaned.find("{")
+    while start != -1:
+        depth, in_string, escaped = 0, False, False
+        for index in range(start, len(cleaned)):
+            char = cleaned[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+            elif char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        value = json.loads(cleaned[start : index + 1])
+                    except ValueError:
+                        break
+                    if isinstance(value, dict):
+                        return value
+                    break
+        start = cleaned.find("{", start + 1)
+    raise BadRequest("The model did not reply with a JSON object.")
+
+
+def _rows_text(columns: list[dict], rows: list[list], limit: int) -> str:
+    if not rows:
+        return "(no rows)"
+    lines = [" | ".join(column["name"] for column in columns)]
+    for row in rows[:limit]:
+        lines.append(" | ".join("" if value is None else str(value)[:40] for value in row))
+    return "\n".join(lines)
+
+
+def run(
+    cfg: dict,
+    source: dict,
+    question: str,
+    shown: list[dict],
+    others: list[dict],
+    joins: list[dict],
+    history: list[dict],
+    execute: Callable[[str, int], dict],
+    describe: Callable[[list[str]], list[dict]],
+    max_steps: int,
+) -> dict:
+    """Plan the query. Returns {sql, chart, assumptions, steps, result} where result is the final query's output.
+
+    execute(sql, max_rows) runs a checked query and returns {columns, rows, truncated, ...} or raises BadRequest.
+    describe(names) returns catalog tables by "schema.table" name.
+    """
+    dialect = source["dialect"]
+    prompt = _PROMPT.format(
+        rules=dialects.rules_text(dialect),
+        name=source["name"],
+        dialect_label=dialects.get(dialect)["label"],
+        schema=catalog.schema_text(shown),
+        joins=("\nLikely join keys (same column in several tables): "
+               + "; ".join(f"{item['column']} in {', '.join(item['tables'])}" for item in joins) + "\n") if joins else "",
+        others=("\nOther tables available (ask with describe): " + ", ".join(
+            f"{t.get('qualified') or t['table']}" + (f" ({t['description'][:60]})" if t.get("description") else "") for t in others[:40]
+        ) + "\n") if others else "",
+        history=_history_text(history),
+        question=question,
+        preview=PREVIEW_ROWS,
+    )
+    transcript: list[str] = []
+    steps: list[dict] = []
+    last_error = ""
+    for number in range(1, max_steps + 1):
+        final_chance = number == max_steps
+        suffix = "\nThis is your last step: reply with the final action." if final_chance else ""
+        reply = models.generate(cfg, prompt + ("\n" + "\n".join(transcript) if transcript else "") + suffix + "\nNext action (JSON only):")
+        try:
+            action = parse_json(reply)
+        except BadRequest as exc:
+            steps.append({"type": "error", "detail": str(exc)})
+            transcript.append("Observation: your reply was not a single JSON object. Reply with JSON only.")
+            last_error = str(exc)
+            continue
+        kind = str(action.get("action") or ("final" if action.get("sql") and action.get("chart") is not None else "")).lower()
+        transcript.append(f"Step {number} action: {json.dumps(action, ensure_ascii=False)[:1500]}")
+
+        if kind == "describe":
+            names = [str(name) for name in (action.get("tables") or [])][:6]
+            found = describe(names)
+            steps.append({"type": "describe", "tables": names, "found": len(found)})
+            transcript.append("Observation:\n" + (catalog.schema_text(found) if found else "None of those tables exist. Use the names listed."))
+            continue
+
+        if kind == "sql" and not final_chance:
+            sql = str(action.get("sql") or "")
+            try:
+                out = execute(sql, PREVIEW_ROWS)
+            except BadRequest as exc:
+                steps.append({"type": "sql", "purpose": str(action.get("purpose") or ""), "sql": sql, "error": str(exc)})
+                transcript.append(f"Observation: error: {exc}")
+                last_error = str(exc)
+                continue
+            steps.append({"type": "sql", "purpose": str(action.get("purpose") or ""), "sql": sql, "rows": len(out["rows"])})
+            transcript.append("Observation:\n" + _rows_text(out["columns"], out["rows"], PREVIEW_ROWS))
+            continue
+
+        if kind in ("final", "sql"):
+            sql = str(action.get("sql") or "")
+            try:
+                result = execute(sql, 0)
+            except BadRequest as exc:
+                steps.append({"type": "final", "sql": sql, "error": str(exc)})
+                transcript.append(f"Observation: the final query failed: {exc} Fix it and reply with a corrected final action.")
+                last_error = str(exc)
+                continue
+            chart = action.get("chart") if isinstance(action.get("chart"), dict) else {}
+            assumptions = [str(item) for item in (action.get("assumptions") or []) if str(item).strip()][:5]
+            steps.append({"type": "final", "sql": sql, "rows": len(result["rows"]), "assumptions": assumptions})
+            return {"sql": sql, "chart": chart, "assumptions": assumptions, "steps": steps, "result": result}
+
+        steps.append({"type": "error", "detail": f"Unknown action {kind!r}."})
+        transcript.append('Observation: unknown action. Use "describe", "sql" or "final".')
+
+    raise BadRequest(
+        "The model could not produce a working query"
+        + (f". The last problem was: {last_error}" if last_error else ".")
+        + " Try rephrasing the question, or name the table and columns."
+    )
+
+
+def interpret(cfg: dict, question: str, sql: str, result: dict, chart: dict, assumptions: list[str]) -> dict:
+    """The answer in words, written after seeing the result. Returns {narrative, title}."""
+    reply = models.generate(
+        cfg,
+        _INTERPRET.format(
+            question=question,
+            sql=sql,
+            count=len(result["rows"]),
+            truncated=" (truncated at the row limit)" if result.get("truncated") else "",
+            columns=", ".join(f"{c['name']} ({c['dtype']})" for c in result["columns"]),
+            rows=_rows_text(result["columns"], result["rows"], 30),
+            chart=f"a {chart['type'].replace('_', ' ')} chart ({chart['reason']})",
+            assumptions=("Assumptions made: " + "; ".join(assumptions) + "\n") if assumptions else "",
+        ),
+    )
+    data = parse_json(reply)
+    narrative = str(data.get("narrative") or "").strip()
+    title = str(data.get("title") or "").strip()[:100]
+    if not narrative:
+        raise BadRequest("The model returned no explanation.")
+    return {"narrative": narrative, "title": title}
+
+
+def _history_text(history: list[dict]) -> str:
+    if not history:
+        return ""
+    lines = ["\nEarlier in this chat (the question may refer to it):"]
+    for item in history:
+        lines.append(f"- Q: {item['question']}\n  SQL: {str(item.get('sql') or '')[:500]}")
+    return "\n".join(lines) + "\n"
