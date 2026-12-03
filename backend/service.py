@@ -12,7 +12,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, model_settings, planner, security, sql_guard, warehouse
+from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, model_settings, planner, security, sql_guard, starters, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import max_rows, query_timeout
 
@@ -202,6 +202,14 @@ def ensure_sample() -> None:
         "description": "Made-up retail sales (orders, products, stores, customers) in DuckDB. Try the app here before connecting a warehouse.",
     }, owner=security.admin_name(), visibility=security.PUBLIC)
     catalog.refresh(resolve(source["id"]))
+
+
+def starter_questions(ref: str, remake: bool = False) -> dict:
+    """Suggested first questions for the chat. Made when the catalog is read; remade on request by the owner."""
+    source = _editable(ref) if remake else resolve(ref)
+    if remake or (not (source.get("starters") or {}).get("questions") and source["kind"] != "sample" and _counts(source["id"])["included_count"]):
+        starters.schedule(source["id"])
+    return starters.get(source)
 
 
 def refresh_catalog(ref: str, progress_id: str = "") -> dict:

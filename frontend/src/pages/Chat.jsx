@@ -6,13 +6,6 @@ import { Icon } from "../components"
 let nextTurn = 0
 const rememberKey = (id) => `chartflow:chat:${id}`
 
-const SAMPLE_QUESTIONS = [
-  "Show revenue by month",
-  "Which regions earn the most revenue?",
-  "Compare revenue by product category and channel",
-  "Is there a link between discount and quantity per order?",
-]
-
 const fromServer = (item) => ({
   id: `saved-${item.interaction_id}`,
   question: item.question,
@@ -242,8 +235,47 @@ export default function Chat({ id }) {
   )
 }
 
+// Plain-language first questions for this data source, written when its tables were read.
+function useStarters(source, enabled) {
+  const [starters, setStarters] = useState({ questions: [], state: "none" })
+
+  useEffect(() => {
+    if (!enabled) return undefined
+    let cancelled = false
+    let timer = null
+    let tries = 0
+    const load = () =>
+      api
+        .starterQuestions(source.id)
+        .then((reply) => {
+          if (cancelled) return
+          setStarters(reply)
+          if (reply.state === "generating" && tries++ < 30) timer = setTimeout(load, 3000)
+        })
+        .catch(() => {})
+    setStarters({ questions: [], state: "none" })
+    load()
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [source.id, enabled])
+
+  async function remake() {
+    setStarters((current) => ({ ...current, state: "generating" }))
+    try {
+      setStarters(await api.remakeStarterQuestions(source.id))
+    } catch {
+      setStarters((current) => ({ ...current, state: current.questions.length ? "ready" : "none" }))
+    }
+  }
+
+  return [starters, remake]
+}
+
 function EmptyState({ source, onPick }) {
   const none = source.included_count === 0
+  const [starters, remake] = useStarters(source, !none)
   return (
     <div className="empty-state">
       <h2>{none ? "No tables yet" : `Ask ${source.name} for a chart`}</h2>
@@ -254,14 +286,20 @@ function EmptyState({ source, onPick }) {
       ) : (
         <>
           <p>Describe what you want to see. The chart type is chosen to fit the data that comes back.</p>
-          {source.kind === "sample" ? (
+          {starters.questions.length ? (
             <div className="starters">
-              {SAMPLE_QUESTIONS.map((question) => (
+              {starters.questions.map((question) => (
                 <button key={question} type="button" className="followup" onClick={() => onPick(question)}>
                   {question}
                 </button>
               ))}
             </div>
+          ) : null}
+          {starters.state === "generating" ? <p className="muted tiny">Looking through your data for ideas…</p> : null}
+          {source.can_edit && starters.state !== "generating" && source.kind !== "sample" ? (
+            <button type="button" className="ghost" onClick={remake}>
+              {starters.questions.length ? "Suggest different questions" : "Suggest some questions"}
+            </button>
           ) : null}
         </>
       )}

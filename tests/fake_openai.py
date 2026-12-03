@@ -52,6 +52,11 @@ async def chat(request: Request):
     calls.append({"body": body, "prompt": prompt})
     if "careful data analyst" in prompt:
         text = _analyst(prompt)
+    elif "start exploring" in prompt:
+        text = json.dumps({"questions": [
+            "How has revenue changed over time?", "Which sales regions bring in the most money?",
+            "Show order_date by store_region", "Compare sales by product group and sales channel",
+        ]})
     elif "explaining a chart" in prompt:
         text = json.dumps({"narrative": "Revenue is shown for the period.", "title": "Revenue over time"})
     elif "strict reviewer" in prompt:

@@ -27,6 +27,7 @@ _JSON_COLUMNS = {
     "steps",
     "review",
     "followups",
+    "starters",
 }
 
 
@@ -137,7 +138,7 @@ def _init(conn: sqlite3.Connection) -> None:
                 if "duplicate column" not in str(exc).lower():
                     raise
     # Data sources from before ownership belong to the first admin and stay shared.
-    for definition in ("owner TEXT NOT NULL DEFAULT ''", "visibility TEXT NOT NULL DEFAULT 'private'"):
+    for definition in ("owner TEXT NOT NULL DEFAULT ''", "visibility TEXT NOT NULL DEFAULT 'private'", "starters TEXT"):
         try:
             conn.execute(f"ALTER TABLE data_sources ADD COLUMN {definition}")
         except sqlite3.OperationalError as exc:

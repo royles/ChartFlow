@@ -11,7 +11,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from backend import coltypes, db, progress, security, warehouse
+from backend import coltypes, db, progress, security, starters, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 
 MAX_TABLES = 300
@@ -117,6 +117,8 @@ def _refresh(source: dict, progress_id: str) -> dict:
             db.execute("DELETE FROM catalog_tables WHERE id = ?", (row["id"],))
     db.update("data_sources", source["id"], {"refreshed_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat()})
     progress.update(progress_id, phase="done", described=len(found))
+    if kind != "sample":
+        starters.schedule(source["id"])
     return {"tables": len(found)}
 
 

@@ -224,6 +224,16 @@ def delete_data_source(ref: str) -> None:
     _call(lambda: service.delete_data_source(ref))
 
 
+@app.get("/api/data-sources/{ref}/starter-questions")
+def starter_questions(ref: str) -> dict:
+    return _call(lambda: service.starter_questions(ref))
+
+
+@app.post("/api/data-sources/{ref}/starter-questions")
+def remake_starter_questions(ref: str) -> dict:
+    return _call(lambda: service.starter_questions(ref, remake=True))
+
+
 @app.post("/api/data-sources/{ref}/refresh")
 def refresh_catalog(ref: str, x_upload_id: str = Header(default="", max_length=100)) -> dict:
     return _call(lambda: service.refresh_catalog(ref, x_upload_id))
