@@ -148,7 +148,7 @@ function Workspace({ user, auth, onSignOut }) {
         ) : null}
         {route.name === "advanced" && admin ? (
           <div className="page">
-            <Advanced />
+            <Advanced user={user} auth={auth} />
           </div>
         ) : null}
         {route.name === "agents" ? (
