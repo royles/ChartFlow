@@ -206,6 +206,49 @@ def check_do_as_user(user: str) -> str:
     return user
 
 
+def _impyla_has_verify_cert() -> bool:
+    """impyla 0.23 added the verify_cert option; older versions fail with an unexpected keyword argument."""
+    try:
+        import inspect
+
+        from impala import dbapi
+
+        return "verify_cert" in inspect.signature(dbapi.connect).parameters
+    except Exception:
+        return True
+
+
+def _ca_bundle() -> str:
+    try:
+        import certifi
+
+        return certifi.where()
+    except ImportError:
+        import ssl
+
+        return ssl.get_default_verify_paths().cafile or ""
+
+
+def impala_tls_args(config: dict, has_verify_cert: bool | None = None) -> dict:
+    """The TLS options for impyla. Newer versions take verify_cert; older ones verify only when given a CA file."""
+    if not config.get("use_ssl", True):
+        return {}
+    verify = bool(config.get("verify_ssl", True))
+    if has_verify_cert is None:
+        has_verify_cert = _impyla_has_verify_cert()
+    if has_verify_cert:
+        return {"verify_cert": verify}
+    if not verify:
+        return {}
+    bundle = _ca_bundle()
+    if not bundle:
+        raise BadRequest(
+            "This version of impyla cannot turn certificate checking on without a CA file, and none was found. "
+            "Upgrade impyla (pip install -U impyla), or switch off Verify TLS certificate for this data source."
+        )
+    return {"ca_cert": bundle}
+
+
 def trino_connect_args(config: dict, do_as_user: str = "") -> dict:
     """Trino reads the end user from X-Trino-User (`user`), separately from the account that signs in (`auth`)."""
     args = {"http_scheme": "https" if config.get("use_ssl", True) else "http", "verify": config.get("verify_ssl", True)}
@@ -232,8 +275,7 @@ def build_engine(kind: str, config: dict, secrets: dict, source_id: str = "", do
                 raise BadRequest("Only an admin's data sources can use a Cloudera AI data connection.")
             return _data_connection_engine(config["data_connection"], do_as_user)
         args: dict = {"use_http_transport": True, "http_path": config.get("http_path") or "cliservice", "use_ssl": config.get("use_ssl", True)}
-        if config.get("use_ssl", True):
-            args["verify_cert"] = config.get("verify_ssl", True)
+        args.update(impala_tls_args(config))
         auth = config.get("auth", "ldap")
         if auth == "ldap":
             if not (config.get("username") and password):

@@ -16,6 +16,41 @@ IMPALA = {"host": "coordinator-abc.example.com", "database": "sales", "username"
 TRINO = {"host": "trino.example.com", "catalog": "hive", "schema": "sales", "username": "ana"}
 
 
+class ImpalaTlsTests(unittest.TestCase):
+    def test_new_impyla_gets_verify_cert(self):
+        self.assertEqual(warehouse.impala_tls_args({"use_ssl": True, "verify_ssl": True}, has_verify_cert=True), {"verify_cert": True})
+        self.assertEqual(warehouse.impala_tls_args({"use_ssl": True, "verify_ssl": False}, has_verify_cert=True), {"verify_cert": False})
+
+    def test_old_impyla_never_gets_verify_cert(self):
+        checked = warehouse.impala_tls_args({"use_ssl": True, "verify_ssl": True}, has_verify_cert=False)
+        self.assertNotIn("verify_cert", checked)
+        self.assertTrue(checked["ca_cert"])  # a CA file is what turns checking on in old versions
+        self.assertEqual(warehouse.impala_tls_args({"use_ssl": True, "verify_ssl": False}, has_verify_cert=False), {})
+
+    def test_no_tls_options_without_ssl(self):
+        self.assertEqual(warehouse.impala_tls_args({"use_ssl": False}, has_verify_cert=True), {})
+
+    def test_every_option_is_accepted_by_the_installed_impyla(self):
+        import inspect
+
+        from impala import dbapi
+
+        accepted = set(inspect.signature(dbapi.connect).parameters)
+        for verify in (True, False):
+            args = warehouse.impala_tls_args({"use_ssl": True, "verify_ssl": verify})
+            self.assertLessEqual(set(args), accepted)
+
+    def test_the_engine_is_built_without_verify_cert_for_an_old_impyla(self):
+        config = warehouse.check_config("impala", {**IMPALA})
+        for has_verify, expected in ((False, False), (True, True)):
+            with mock.patch.object(warehouse, "_impyla_has_verify_cert", return_value=has_verify), \
+                    mock.patch.object(warehouse, "create_engine") as create:
+                warehouse.build_engine("impala", config, {"password": "pw"}, "x", "", False)
+            args = create.call_args.kwargs["connect_args"]
+            self.assertEqual("verify_cert" in args, expected)
+            self.assertEqual("ca_cert" in args, not expected)
+
+
 class ConfigTests(unittest.TestCase):
     def test_impala_defaults(self):
         config = warehouse.check_config("impala", IMPALA)
