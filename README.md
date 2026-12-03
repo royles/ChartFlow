@@ -1,6 +1,8 @@
 # ChartFlow
 
-Ask for a chart in plain English. ChartFlow finds the right data in your warehouse, writes the SQL, and draws the chart that fits the shape of the result. It has the same layout as RAGFlow: a left sidebar, a central chat, and the admin pages at the bottom left (Quality, Models, Advanced, Agents).
+Ask for a chart in plain English. ChartFlow finds the right data in your warehouse, writes the SQL, and draws the chart that fits the shape of the result. It has the same layout as its sibling project [DocFlow](https://github.com/royles/RAGFramework): a left sidebar, a central chat, and the admin pages at the bottom left (Quality, Models, Advanced, Agents).
+
+ChartFlow and DocFlow share one architecture: a FastAPI service that serves a React UI, a REST API for automation and an MCP endpoint for agents, deployed as a Cloudera AI application. DocFlow answers questions from documents; ChartFlow answers them with charts from a data warehouse.
 
 One FastAPI service serves the React UI, the REST API and an MCP endpoint. They all call the same functions in `backend/service.py`.
 
