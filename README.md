@@ -68,6 +68,10 @@ If a warehouse source runs on workers started with `cdsw.workers`, they must cal
 
 Settings that can be set on the Advanced page or as environment variables: `CHARTFLOW_MAX_ROWS`, `CHARTFLOW_QUERY_TIMEOUT`, `CHARTFLOW_AGENT_STEPS`, `CHARTFLOW_AUDIT_RETENTION_DAYS`, `CHARTFLOW_MCP_ALLOWED_HOSTS`. Data lives in `CHARTFLOW_DATA_DIR` (default `data/`); passwords, tokens and model keys are stored there with owner-only permissions and never returned by the API. See `.env.example`.
 
+## Security
+
+The app relies on the Cloudera AI application proxy for sign-in. [docs/SECURITY-OPTIONS.md](docs/SECURITY-OPTIONS.md) compares the options for securing the UX, the REST API and MCP, shared with DocFlow.
+
 ## Built with
 
 ChartFlow is built on these open-source projects. Each keeps its own licence.
