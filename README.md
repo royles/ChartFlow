@@ -68,6 +68,30 @@ If a warehouse source runs on workers started with `cdsw.workers`, they must cal
 
 Settings that can be set on the Advanced page or as environment variables: `CHARTFLOW_MAX_ROWS`, `CHARTFLOW_QUERY_TIMEOUT`, `CHARTFLOW_AGENT_STEPS`, `CHARTFLOW_AUDIT_RETENTION_DAYS`, `CHARTFLOW_MCP_ALLOWED_HOSTS`. Data lives in `CHARTFLOW_DATA_DIR` (default `data/`); passwords, tokens and model keys are stored there with owner-only permissions and never returned by the API. See `.env.example`.
 
+## Built with
+
+ChartFlow is built on these open-source projects. Each keeps its own licence.
+
+| Project | Used for | Licence |
+| --- | --- | --- |
+| [FastAPI](https://github.com/fastapi/fastapi) | REST API and serving the UI | MIT |
+| [Uvicorn](https://github.com/encode/uvicorn) | ASGI server | BSD-3-Clause |
+| [SQLAlchemy](https://github.com/sqlalchemy/sqlalchemy) | Warehouse connections | MIT |
+| [sqlglot](https://github.com/tobymao/sqlglot) | Parsing and guarding Trino and Impala SQL | MIT |
+| [DuckDB](https://github.com/duckdb/duckdb) and [duckdb_engine](https://github.com/Mause/duckdb_engine) | The bundled sample warehouse | MIT |
+| [impyla](https://github.com/cloudera/impyla) | Impala (Cloudera Data Warehouse) driver | Apache-2.0 |
+| [Trino Python client](https://github.com/trinodb/trino-python-client) | Trino driver | Apache-2.0 |
+| [Vega-Lite](https://github.com/vega/vega-lite), [Vega](https://github.com/vega/vega) and [vega-embed](https://github.com/vega/vega-embed) | Chart grammar and rendering in the browser | BSD-3-Clause |
+| [vl-convert](https://github.com/vega/vl-convert) | Server-side PNG and SVG rendering for MCP | BSD-3-Clause |
+| [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) | The `/mcp` endpoint (Streamable HTTP) | MIT |
+| [boto3](https://github.com/boto/boto3) | AWS Bedrock models | Apache-2.0 |
+| [OpenAI Python SDK](https://github.com/openai/openai-python) | OpenAI client API servers | Apache-2.0 |
+| [HTTPX](https://github.com/encode/httpx) | HTTP client for the MCP transport and tests | BSD-3-Clause |
+| [React](https://github.com/facebook/react) | User interface | MIT |
+| [Vite](https://github.com/vitejs/vite) | UI build | MIT |
+
+Colours use the [Okabe-Ito](https://jfly.uni-koeln.de/color/) colour-blind-safe palette. The chart selection, SQL agent and judge are ChartFlow's own code. It is designed to run as a [Cloudera AI](https://docs.cloudera.com/machine-learning/cloud/index.html) application.
+
 ## Develop
 
 ```bash
