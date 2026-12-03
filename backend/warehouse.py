@@ -18,10 +18,12 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
-from sqlalchemy import create_engine
+import re
+
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import URL, Engine
 
-from backend import dialects
+from backend import dialects, security
 from backend.datashape import column_dtype, jsonable
 from backend.errors import BadRequest
 from backend.settings import data_dir
@@ -33,7 +35,9 @@ KINDS = {
 }
 
 _lock = threading.Lock()
-_engines: dict[str, tuple[str, Engine]] = {}
+_engines: dict[str, tuple[str, Engine]] = {}  # "<source id>\0<do-as user>" to (fingerprint, engine)
+_MAX_ENGINES = 64
+_DO_AS_USER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$")
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="warehouse")
 
 
@@ -86,9 +90,9 @@ def forget(source_id: str) -> None:
         everything = _load_secrets()
         if everything.pop(source_id, None) is not None:
             _save_secrets(everything)
-        cached = _engines.pop(source_id, None)
-    if cached:
-        cached[1].dispose()
+        cached = [_engines.pop(key) for key in list(_engines) if key.startswith(f"{source_id}\0")]
+    for item in cached:
+        item[1].dispose()
 
 
 def secrets_status(source_id: str) -> dict:
@@ -151,6 +155,7 @@ def check_config(kind: str, config: dict) -> dict:
         if not out["username"] and out["auth"] != "jwt":
             raise BadRequest("Enter the user name.")
     out["verify_ssl"] = bool(config.get("verify_ssl", True))
+    out["do_as"] = bool(config.get("do_as", False))
     schemas = config.get("schemas")
     if isinstance(schemas, str):
         schemas = [part.strip() for part in schemas.split(",")]
@@ -165,7 +170,45 @@ def _fingerprint(kind: str, config: dict, secrets: dict) -> str:
     return hashlib.sha256(json.dumps([kind, config, secrets], sort_keys=True).encode()).hexdigest()
 
 
-def build_engine(kind: str, config: dict, secrets: dict, source_id: str = "") -> Engine:
+class DoAsConnection:
+    """An impyla connection whose sessions run as another user (Impala delegation).
+
+    Each impyla cursor opens a HiveServer2 session; `impala.doas.user` in its
+    configuration makes Impala authorise the queries as that user. The service
+    account signing in must be allowed to delegate (Impala's
+    `--authorized_proxy_user_config`, set by Cloudera Data Warehouse).
+    """
+
+    def __init__(self, inner, user: str):
+        self._inner, self._user = inner, user
+
+    def cursor(self, *args, **kwargs):
+        configuration = dict(kwargs.pop("configuration", None) or {})
+        configuration["impala.doas.user"] = self._user
+        return self._inner.cursor(*args, configuration=configuration, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def check_do_as_user(user: str) -> str:
+    if not user:
+        raise BadRequest("This data source runs queries as the signed-in user (do-as), but nobody is signed in.")
+    if not _DO_AS_USER.match(user):
+        raise BadRequest(f"{user!r} cannot be passed to the warehouse as a user name.")
+    return user
+
+
+def trino_connect_args(config: dict, do_as_user: str = "") -> dict:
+    """Trino reads the end user from X-Trino-User (`user`), separately from the account that signs in (`auth`)."""
+    args = {"http_scheme": "https" if config.get("use_ssl", True) else "http", "verify": config.get("verify_ssl", True)}
+    if do_as_user:
+        args["user"] = do_as_user
+    return args
+
+
+def build_engine(kind: str, config: dict, secrets: dict, source_id: str = "", do_as_user: str = "") -> Engine:
+    """An engine for a data source. With `do_as_user`, queries run as that user on the warehouse."""
     if kind == "sample":
         from backend import sample_warehouse
 
@@ -175,7 +218,7 @@ def build_engine(kind: str, config: dict, secrets: dict, source_id: str = "") ->
     token = secrets.get("token") or os.environ.get("CDW_JWT", "")
     if kind == "impala":
         if config.get("data_connection"):
-            return _data_connection_engine(config["data_connection"])
+            return _data_connection_engine(config["data_connection"], do_as_user)
         args: dict = {"use_http_transport": True, "http_path": config.get("http_path") or "cliservice", "use_ssl": config.get("use_ssl", True)}
         if config.get("use_ssl", True):
             args["verify_cert"] = config.get("verify_ssl", True)
@@ -194,7 +237,12 @@ def build_engine(kind: str, config: dict, secrets: dict, source_id: str = "") ->
             "impala", host=config["host"], port=config["port"], database=config.get("database") or "default",
             username=config.get("username") or None, password=password if auth == "ldap" else None,
         )
-        return create_engine(url, connect_args=args, pool_pre_ping=True, pool_size=4, max_overflow=2, pool_recycle=900)
+        engine = create_engine(url, connect_args=args, pool_pre_ping=True, pool_size=4, max_overflow=2, pool_recycle=900)
+        if do_as_user:
+            @event.listens_for(engine, "do_connect")
+            def _delegate(dialect, _record, cargs, cparams):
+                return DoAsConnection(dialect.dbapi.connect(*cargs, **cparams), do_as_user)
+        return engine
     if kind == "trino":
         auth = config.get("auth", "basic")
         database = config["catalog"] + (f"/{config['schema']}" if config.get("schema") else "")
@@ -210,12 +258,12 @@ def build_engine(kind: str, config: dict, secrets: dict, source_id: str = "") ->
             username=config.get("username") or ("token" if auth == "jwt" else None),
             password=password if auth == "basic" else None, query=query,
         )
-        connect_args = {"http_scheme": "https" if config.get("use_ssl", True) else "http", "verify": config.get("verify_ssl", True)}
+        connect_args = trino_connect_args(config, do_as_user)
         return create_engine(url, connect_args=connect_args, pool_pre_ping=True, pool_size=4, max_overflow=2, pool_recycle=900)
     raise BadRequest(f"Unknown kind {kind!r}.")
 
 
-def _data_connection_engine(name: str) -> Engine:
+def _data_connection_engine(name: str, do_as_user: str = "") -> Engine:
     try:
         import cml.data_v1 as cmldata  # only present inside a Cloudera AI runtime
     except ImportError as exc:
@@ -224,23 +272,41 @@ def _data_connection_engine(name: str) -> Engine:
         connection = cmldata.get_connection(name)
     except Exception as exc:
         raise BadRequest(f"Could not open the Cloudera AI data connection {name!r}: {exc}") from exc
+    if do_as_user:
+        return create_engine("impala://", creator=lambda: DoAsConnection(connection.get_base_connection(), do_as_user))
     return create_engine("impala://", creator=lambda: connection.get_base_connection())
+
+
+def do_as_user_for(source: dict) -> str:
+    """The user queries run as on this source: the signed-in user when do-as is on, else "" (the service account)."""
+    config = source.get("config") or {}
+    if source.get("kind") == "sample" or not config.get("do_as"):
+        return ""
+    return check_do_as_user(security.current_user())
 
 
 def engine_for(source: dict) -> Engine:
     secrets = get_secrets(source["id"])
     config = source["config"] or {}
+    user = do_as_user_for(source)
+    key = f"{source['id']}\0{user}"
     fingerprint = _fingerprint(source["kind"], config, secrets)
     with _lock:
-        cached = _engines.get(source["id"])
+        cached = _engines.get(key)
         if cached and cached[0] == fingerprint:
+            _engines[key] = _engines.pop(key)  # most recently used last
             return cached[1]
-    engine = build_engine(source["kind"], config, secrets, source["id"])
+    engine = build_engine(source["kind"], config, secrets, source["id"], user)
+    stale = []
     with _lock:
-        old = _engines.get(source["id"])
-        _engines[source["id"]] = (fingerprint, engine)
-    if old:
-        old[1].dispose()
+        old = _engines.pop(key, None)
+        if old:
+            stale.append(old[1])
+        _engines[key] = (fingerprint, engine)
+        while len(_engines) > _MAX_ENGINES:
+            stale.append(_engines.pop(next(iter(_engines)))[1])
+    for item in stale:
+        item.dispose()
     return engine
 
 
@@ -296,14 +362,20 @@ def _clean_error(exc: Exception) -> str:
 
 
 def test(kind: str, config: dict, secrets: dict) -> dict:
-    """Open a connection and run SELECT 1. A failure is a normal result, not an HTTP error."""
+    """Open a connection and run SELECT 1. A failure is a normal result, not an HTTP error.
+
+    With do-as on, the test runs as the signed-in user, which also checks that the
+    service account is allowed to act for them.
+    """
     started = time.monotonic()
     engine = None
     try:
-        engine = build_engine(kind, config, secrets)
+        user = do_as_user_for({"kind": kind, "config": config})
+        engine = build_engine(kind, config, secrets, do_as_user=user)
         future = _pool.submit(lambda: _scalar(engine, "SELECT 1"))
         future.result(timeout=30)
-        return {"ok": True, "latency_ms": int((time.monotonic() - started) * 1000), "detail": f"Connected to {KINDS[kind]['label']}."}
+        detail = f"Connected to {KINDS[kind]['label']}" + (f", running queries as {user}." if user else ".")
+        return {"ok": True, "latency_ms": int((time.monotonic() - started) * 1000), "detail": detail}
     except FutureTimeout:
         return {"ok": False, "latency_ms": 30000, "detail": "No answer within 30 seconds. Check the host, port and network access."}
     except Exception as exc:

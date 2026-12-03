@@ -28,6 +28,7 @@ export const emptyConfig = (kind) => ({
   use_ssl: true,
   verify_ssl: true,
   data_connection: "",
+  do_as: false,
 })
 
 export function adoptConfig(kind, config) {
@@ -180,6 +181,15 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
       <Field label="Schemas to read (optional)" hint={`Comma-separated ${kind === "impala" ? "databases" : "schemas"} whose tables become available. Blank reads the default one.`}>
         <input value={config.schemas} onChange={set("schemas")} placeholder="sales, marketing" />
       </Field>
+      <label className="inline-check">
+        <input type="checkbox" checked={Boolean(config.do_as)} onChange={set("do_as")} /> Run queries as the signed-in user (do-as)
+      </label>
+      <p className="muted small-note">
+        {kind === "impala"
+          ? "The account above signs in, and each query runs as the person or agent's user through Impala delegation (impala.doas.user). The account must be allowed to delegate."
+          : "The account above signs in, and each query runs as the person or agent's user (X-Trino-User). Trino's impersonation rules must allow it."}{" "}
+        Warehouse permissions then apply per user, whether they ask in the app, through the API or through MCP.
+      </p>
       <div className="row">
         <button type="button" className="secondary" onClick={runTest} disabled={testing}>
           {testing ? "Testing…" : "Test connection"}

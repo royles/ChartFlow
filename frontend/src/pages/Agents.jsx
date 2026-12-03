@@ -43,8 +43,14 @@ export default function Agents() {
             <p className="hint">Or from a terminal:</p>
             <pre className="snippet-code">{`claude mcp add --transport http chartflow ${url}`}</pre>
             <p className="hint">
-              A client outside Cloudera AI may need to send its normal sign-in headers for the application. If the host name is
-              rejected, add it under Allowed MCP hosts on the Advanced page.
+              Every MCP request carries a user. Clients that support MCP sign-in (OAuth) open a
+              sign-in page the first time they connect; others send a token from the <a href="#/access">Access</a> page as{" "}
+              <code>Authorization: Bearer …</code>. Tools then run as that user, and data sources set to do-as pass the user to
+              the warehouse. The Playground below runs as you.
+            </p>
+            <p className="hint">
+              On Cloudera AI, set the application to allow unauthenticated access so external agents can reach it; ChartFlow then
+              does the sign-in itself. If the host name is rejected, add it under Allowed MCP hosts on the Advanced page.
             </p>
           </section>
           <Playground agent={agent} sources={sources} />

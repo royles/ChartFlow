@@ -1,6 +1,13 @@
+let csrf = ""
+export const setCsrf = (value) => {
+  csrf = value || ""
+}
+
 async function request(path, options = {}) {
-  const init = { ...options, headers: { "Content-Type": "application/json", ...(options.headers || {}) } }
-  const response = await fetch(path, init)
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) }
+  if (csrf && options.method && options.method !== "GET") headers["X-CSRF-Token"] = csrf
+  const response = await fetch(path, { ...options, headers, credentials: "same-origin" })
+  if (response.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new Event("chartflow:signed-out"))
   if (response.status === 204) return null
   const text = await response.text()
   let body = null
@@ -57,4 +64,15 @@ export const api = {
   saveAdvanced: (payload) => request("/api/advanced", json("PUT", payload)),
   agent: () => request("/api/agent"),
   callTool: (tool, args) => request("/api/agent/call", json("POST", { tool, arguments: args })),
+  session: () => request("/api/auth/session"),
+  login: (username, password) => request("/api/auth/login", json("POST", { username, password })),
+  logout: () => request("/api/auth/logout", { method: "POST" }),
+  changePassword: (current, next) => request("/api/auth/password", json("POST", { current, new: next })),
+  users: () => request("/api/auth/users"),
+  createUser: (payload) => request("/api/auth/users", json("POST", payload)),
+  updateUser: (name, payload) => request(`/api/auth/users/${encodeURIComponent(name)}`, json("PATCH", payload)),
+  deleteUser: (name) => request(`/api/auth/users/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  tokens: (all = false) => request(`/api/auth/tokens${all ? "?all=true" : ""}`),
+  createToken: (payload) => request("/api/auth/tokens", json("POST", payload)),
+  revokeToken: (id) => request(`/api/auth/tokens/${id}`, { method: "DELETE" }),
 }

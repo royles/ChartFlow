@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react"
-import { api } from "./api"
+import { api, setCsrf } from "./api"
 import { Icon } from "./components"
+import Access from "./pages/Access"
 import Advanced from "./pages/Advanced"
 import Agents from "./pages/Agents"
 import Chat from "./pages/Chat"
+import Login from "./pages/Login"
 import Manage from "./pages/Manage"
 import Models from "./pages/Models"
 import NewDataSource from "./pages/NewDataSource"
@@ -15,14 +17,38 @@ function readRoute() {
   if (manage) return { name: "manage", id: decodeURIComponent(manage[1]) }
   const chat = hash.match(/^\/ds\/([^/]+)$/)
   if (chat) return { name: "chat", id: decodeURIComponent(chat[1]) }
-  for (const name of ["new", "models", "agents", "quality", "advanced"]) if (hash === `/${name}`) return { name }
+  for (const name of ["new", "models", "agents", "quality", "advanced", "access"]) if (hash === `/${name}`) return { name }
   return { name: "home" }
 }
 
 export default function App() {
+  const [session, setSession] = useState(null)
+
+  const adopt = useCallback((reply) => {
+    setCsrf(reply?.csrf)
+    setSession(reply)
+  }, [])
+
+  useEffect(() => {
+    api
+      .session()
+      .then(adopt)
+      .catch(() => adopt({ auth: true, user: null }))
+    const signedOut = () => adopt({ auth: true, user: null })
+    window.addEventListener("chartflow:signed-out", signedOut)
+    return () => window.removeEventListener("chartflow:signed-out", signedOut)
+  }, [adopt])
+
+  if (session === null) return null
+  if (session.auth && !session.user) return <Login onSignedIn={adopt} />
+  return <Workspace user={session.user} auth={session.auth} onSignOut={() => api.logout().finally(() => adopt({ auth: true, user: null }))} />
+}
+
+function Workspace({ user, auth, onSignOut }) {
   const [route, setRoute] = useState(readRoute)
   const [sources, setSources] = useState([])
   const [loaded, setLoaded] = useState(false)
+  const admin = user.roles.includes("admin")
 
   const refresh = useCallback(
     () =>
@@ -50,11 +76,12 @@ export default function App() {
 
   const active = route.name === "chat" || route.name === "manage" ? route.id : null
   const foot = [
-    ["quality", "gauge", "Quality"],
-    ["models", "cpu", "Models"],
-    ["advanced", "sliders", "Advanced"],
+    admin ? ["quality", "gauge", "Quality"] : null,
+    admin ? ["models", "cpu", "Models"] : null,
+    admin ? ["advanced", "sliders", "Advanced"] : null,
     ["agents", "plug", "Agents (MCP)"],
-  ]
+    ["access", "gear", "Access"],
+  ].filter(Boolean)
 
   return (
     <div className="app">
@@ -63,9 +90,11 @@ export default function App() {
           <span className="logo" aria-hidden="true" />
           ChartFlow
         </a>
-        <a className="button new" href="#/new">
-          <Icon name="plus" /> New data source
-        </a>
+        {admin ? (
+          <a className="button new" href="#/new">
+            <Icon name="plus" /> New data source
+          </a>
+        ) : null}
         <p className="label">Data sources</p>
         <nav className="kb-list" aria-label="Data sources">
           {sources.map((item) => (
@@ -84,6 +113,12 @@ export default function App() {
               <span>{label}</span>
             </a>
           ))}
+          {auth ? (
+            <button type="button" className="signout" onClick={onSignOut} title="Sign out">
+              <span>{user.username}</span>
+              <small>Sign out</small>
+            </button>
+          ) : null}
         </nav>
       </aside>
       <div className="stage">
@@ -93,22 +128,22 @@ export default function App() {
             <Manage key={route.id} id={route.id} onChange={refresh} />
           </div>
         ) : null}
-        {route.name === "new" ? (
+        {route.name === "new" && admin ? (
           <div className="page">
             <NewDataSource onChange={refresh} />
           </div>
         ) : null}
-        {route.name === "models" ? (
+        {route.name === "models" && admin ? (
           <div className="page">
             <Models />
           </div>
         ) : null}
-        {route.name === "quality" ? (
+        {route.name === "quality" && admin ? (
           <div className="page">
             <Quality sources={sources} />
           </div>
         ) : null}
-        {route.name === "advanced" ? (
+        {route.name === "advanced" && admin ? (
           <div className="page">
             <Advanced />
           </div>
@@ -118,9 +153,14 @@ export default function App() {
             <Agents />
           </div>
         ) : null}
+        {route.name === "access" ? (
+          <div className="page">
+            <Access user={user} />
+          </div>
+        ) : null}
         {route.name === "home" && loaded && sources.length === 0 ? (
           <div className="page">
-            <NewDataSource welcome onChange={refresh} />
+            {admin ? <NewDataSource welcome onChange={refresh} /> : <p className="banner">No data sources yet. Ask an admin to add one.</p>}
           </div>
         ) : null}
       </div>

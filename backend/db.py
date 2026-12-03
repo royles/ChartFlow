@@ -126,6 +126,15 @@ def _init(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS feedback_interaction ON feedback(interaction_id);
         """
     )
+    # Who asked: the signed-in user, or '' from before sign-in or with it turned off.
+    for table in ("interactions", "conversations"):
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if "username" not in columns:
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN username TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise
 
 
 def _row(row: sqlite3.Row | None) -> dict | None:

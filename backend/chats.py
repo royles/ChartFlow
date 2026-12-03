@@ -1,9 +1,9 @@
-"""Saved chats. A chat belongs to one data source and is made of the answers given in it."""
+"""Saved chats. A chat belongs to one data source and one user, and is made of the answers given in it."""
 
 import uuid
 from datetime import datetime, timezone
 
-from backend import db
+from backend import db, security
 from backend.errors import BadRequest, NotFound
 
 
@@ -15,15 +15,22 @@ def start(source_id: str, first_question: str) -> str:
     chat_id = str(uuid.uuid4())
     title = " ".join(first_question.split())[:80] or "New chat"
     stamp = _now()
-    db.insert("conversations", {"id": chat_id, "source_id": source_id, "title": title, "created_at": stamp, "updated_at": stamp})
+    db.insert("conversations", {
+        "id": chat_id, "source_id": source_id, "title": title, "created_at": stamp, "updated_at": stamp,
+        "username": security.current_user(),
+    })
     return chat_id
 
 
-def check(source_id: str, chat_id: str) -> None:
-    row = db.one("SELECT source_id FROM conversations WHERE id = ?", (chat_id,))
-    if row is None:
+def _visible(chat_id: str, columns: str = "*") -> dict:
+    row = db.one(f"SELECT {columns}, username FROM conversations WHERE id = ?", (chat_id,))
+    if row is None or not security.can_see(row.get("username")):
         raise NotFound("That chat no longer exists.")
-    if row["source_id"] != source_id:
+    return row
+
+
+def check(source_id: str, chat_id: str) -> None:
+    if _visible(chat_id, "source_id")["source_id"] != source_id:
         raise BadRequest("That chat belongs to another data source.")
 
 
@@ -32,18 +39,17 @@ def touch(chat_id: str) -> None:
 
 
 def list_for_source(source_id: str) -> list[dict]:
+    """The caller's own chats on a data source."""
     return db.many(
         "SELECT c.id, c.title, c.created_at, c.updated_at, "
         "(SELECT COUNT(*) FROM interactions i WHERE i.conversation_id = c.id) AS turns "
-        "FROM conversations c WHERE c.source_id = ? ORDER BY c.updated_at DESC LIMIT 100",
-        (source_id,),
+        "FROM conversations c WHERE c.source_id = ? AND c.username = ? ORDER BY c.updated_at DESC LIMIT 100",
+        (source_id, security.current_user()),
     )
 
 
 def get(chat_id: str) -> dict:
-    row = db.one("SELECT * FROM conversations WHERE id = ?", (chat_id,))
-    if row is None:
-        raise NotFound("That chat no longer exists.")
+    row = _visible(chat_id)
     from backend import audit
 
     turns = [audit.public_item(item) for item in db.many(
@@ -65,6 +71,7 @@ def recent_context(chat_id: str, limit: int = 3) -> list[dict]:
 
 
 def delete(chat_id: str) -> None:
+    _visible(chat_id, "id")
     db.execute("UPDATE interactions SET conversation_id = NULL WHERE conversation_id = ?", (chat_id,))
     if not db.execute("DELETE FROM conversations WHERE id = ?", (chat_id,)):
         raise NotFound("That chat no longer exists.")

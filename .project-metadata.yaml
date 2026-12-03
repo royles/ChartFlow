@@ -45,6 +45,16 @@ environment_variables:
     default: ""
     description: Optional fallback base URL for an OpenAI-compatible server. Leave empty for api.openai.com.
     required: false
+  CHARTFLOW_ADMIN_PASSWORD:
+    default: ""
+    description: >
+      Password for the first admin user, created on the first start. Leave empty to
+      have one generated and printed to the application log once. Change it after signing in.
+    required: false
+  CHARTFLOW_AUTH:
+    default: "on"
+    description: Sign-in for the web app, REST API and MCP. Set off only for local development.
+    required: false
   CHARTFLOW_MAX_ROWS:
     default: "5000"
     description: Most rows one query may return.

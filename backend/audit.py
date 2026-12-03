@@ -7,7 +7,7 @@ history is kept and the latest event is the current rating.
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from backend import db
+from backend import db, security
 from backend.errors import BadRequest, NotFound
 
 RATINGS = ("up", "down", "none")
@@ -49,14 +49,16 @@ def record(item: dict) -> str:
             "review": item.get("review"),
             "followups": None,
             "error": item.get("error"),
+            "username": security.current_user(),
         },
     )
     return interaction_id
 
 
 def get_row(interaction_id: str) -> dict:
+    """An answer, if the caller may see it. Answers belong to the user who asked, because do-as results can differ per user."""
     row = db.one("SELECT * FROM interactions WHERE id = ?", (interaction_id,))
-    if row is None:
+    if row is None or not security.can_see(row.get("username")):
         raise NotFound("That answer is not in the audit log.")
     return row
 
@@ -72,7 +74,7 @@ def public_item(row: dict, include_rows: bool = True) -> dict:
     """An answer as the UI shows it, with its current rating."""
     out = {key: row.get(key) for key in (
         "id", "created_at", "source", "source_id", "source_name", "dialect", "conversation_id", "question", "mode", "sql",
-        "narrative", "chart_type", "row_count", "elapsed_ms", "llm_provider", "llm_model", "error", "steps", "review",
+        "narrative", "chart_type", "row_count", "elapsed_ms", "llm_provider", "llm_model", "error", "steps", "review", "username",
     )}
     out["interaction_id"] = row["id"]
     out["truncated"] = bool(row.get("truncated"))
