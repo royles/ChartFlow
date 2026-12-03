@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react"
 import { api } from "../api"
-import { Field } from "../components"
+import { Field, Sharing } from "../components"
 import ConnectionForm, { emptyConfig, normalise } from "./ConnectionForm"
 
-export default function NewDataSource({ welcome, onChange }) {
+export default function NewDataSource({ welcome, auth, admin, onChange }) {
   const [kind, setKind] = useState("impala")
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
   const [config, setConfig] = useState(emptyConfig("impala"))
   const [secrets, setSecrets] = useState({ password: "", token: "" })
+  const [visibility, setVisibility] = useState(auth === false ? "public" : "private")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
 
@@ -25,6 +26,7 @@ export default function NewDataSource({ welcome, onChange }) {
         kind,
         config: normalise(config, Boolean(config.data_connection)),
         secrets,
+        visibility,
       })
       await onChange?.()
       window.location.hash = `#/ds/${created.id}/manage`
@@ -58,6 +60,7 @@ export default function NewDataSource({ welcome, onChange }) {
         <Field label="Description (optional)" hint="Helps people and agents know what is in it.">
           <input value={description} onChange={(event) => setDescription(event.target.value)} maxLength={500} />
         </Field>
+        {auth ? <Sharing noun="data source" value={visibility} onChange={setVisibility} /> : null}
       </section>
       <section className="panel">
         <h2>Connection</h2>
@@ -69,6 +72,8 @@ export default function NewDataSource({ welcome, onChange }) {
           setSecrets={setSecrets}
           clear={[]}
           setClear={() => {}}
+          appCredentials={admin}
+          visibility={visibility}
         />
       </section>
       <div className="row">

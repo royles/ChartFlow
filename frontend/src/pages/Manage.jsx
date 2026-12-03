@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { api } from "../api"
 import { CardTitle, ChartBody, DataTable, Feedback, ReviewBadges, TypeChips } from "../chart-card"
-import { Field, Icon } from "../components"
+import { Field, Icon, Sharing, SharingBadge } from "../components"
 import ConnectionForm, { adoptConfig, normalise } from "./ConnectionForm"
 
 const TABS = [
@@ -10,7 +10,7 @@ const TABS = [
   ["settings", "Settings"],
 ]
 
-export default function Manage({ id, onChange }) {
+export default function Manage({ id, user, admin, onChange }) {
   const [source, setSource] = useState(null)
   const [tables, setTables] = useState([])
   const [tab, setTab] = useState("tables")
@@ -42,12 +42,12 @@ export default function Manage({ id, onChange }) {
         </p>
         <h1>{source.name}</h1>
         <p>
-          {source.kind_label} · {source.dialect} dialect · {source.included_count} of {source.table_count} tables on
+          {user?.username ? <SharingBadge item={source} me={user.username} /> : null} {source.kind_label} · {source.dialect} dialect · {source.included_count} of {source.table_count} tables on
           {source.refreshed_at ? ` · catalog refreshed ${new Date(source.refreshed_at).toLocaleString()}` : ""}
         </p>
       </div>
       <div className="tabs" role="tablist">
-        {TABS.map(([key, label]) => (
+        {TABS.filter(([key]) => key !== "settings" || source.can_edit).map(([key, label]) => (
           <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>
             {label}
           </button>
@@ -55,7 +55,7 @@ export default function Manage({ id, onChange }) {
       </div>
       {tab === "tables" ? <Tables source={source} tables={tables} setTables={setTables} reload={reload} /> : null}
       {tab === "builder" ? <Builder source={source} tables={tables.filter((table) => table.included)} /> : null}
-      {tab === "settings" ? <Settings source={source} reload={reload} /> : null}
+      {tab === "settings" && source.can_edit ? <Settings source={source} reload={reload} user={user} admin={admin} /> : null}
     </main>
   )
 }
@@ -118,23 +118,29 @@ function Tables({ source, tables, setTables, reload }) {
     }
   }
 
+  const editable = source.can_edit
   return (
     <section className="panel">
       <div className="toolbar">
         <input className="grow" type="search" aria-label="Filter tables" placeholder="Filter tables" value={filter} onChange={(event) => setFilter(event.target.value)} />
-        <button type="button" className="secondary" onClick={() => setAll(true)} disabled={!tables.length}>
-          All on
-        </button>
-        <button type="button" className="secondary" onClick={() => setAll(false)} disabled={!tables.length}>
-          All off
-        </button>
-        <button type="button" onClick={refresh} disabled={Boolean(job)}>
-          <Icon name="refresh" size={14} /> {job ? "Refreshing…" : "Refresh catalog"}
-        </button>
+        {editable ? (
+          <>
+            <button type="button" className="secondary" onClick={() => setAll(true)} disabled={!tables.length}>
+              All on
+            </button>
+            <button type="button" className="secondary" onClick={() => setAll(false)} disabled={!tables.length}>
+              All off
+            </button>
+            <button type="button" onClick={refresh} disabled={Boolean(job)}>
+              <Icon name="refresh" size={14} /> {job ? "Refreshing…" : "Refresh catalog"}
+            </button>
+          </>
+        ) : null}
       </div>
       <p className="hint">
         Only tables that are on can be read by the chat, the chart builder and agents. Descriptions help the data finder and
         the LLM pick the right table.
+        {editable ? "" : ` This data source belongs to ${source.owner}, so only they or an admin can change which tables are on.`}
       </p>
       {job ? <Tracker job={job} /> : null}
       {error ? <p className="banner">{error}</p> : null}
@@ -143,7 +149,7 @@ function Tables({ source, tables, setTables, reload }) {
         {shown.map((table) => (
           <li key={table.id} className={open === table.id ? "open" : ""}>
             <div className="table-row">
-              <input type="checkbox" checked={table.included} onChange={() => toggle(table)} aria-label={`Use ${table.schema}.${table.table}`} />
+              <input type="checkbox" checked={table.included} onChange={() => toggle(table)} disabled={!editable} aria-label={`Use ${table.schema}.${table.table}`} />
               <button type="button" className="ghost name" onClick={() => setOpen(open === table.id ? null : table.id)} aria-expanded={open === table.id}>
                 <Icon name={open === table.id ? "chevronLeft" : "chevronRight"} size={14} />
                 <strong>
@@ -155,7 +161,8 @@ function Tables({ source, tables, setTables, reload }) {
                 className="desc"
                 defaultValue={table.description}
                 aria-label={`Description of ${table.table}`}
-                placeholder="What is in this table?"
+                placeholder={editable ? "What is in this table?" : ""}
+                readOnly={!editable}
                 maxLength={500}
                 onBlur={(event) => describe(table, event.target.value)}
               />
@@ -416,8 +423,14 @@ function Builder({ source, tables }) {
   )
 }
 
-function Settings({ source, reload }) {
+function Settings({ source, reload, user, admin }) {
   const sample = source.kind === "sample"
+  const [visibility, setVisibility] = useState(source.visibility)
+  const [owner, setOwner] = useState(source.owner)
+  const [users, setUsers] = useState(null)
+  useEffect(() => {
+    if (admin && user?.username) api.users().then((reply) => setUsers(reply.users)).catch(() => setUsers(null))
+  }, [admin, user])
   const [name, setName] = useState(source.name)
   const [description, setDescription] = useState(source.description)
   const [config, setConfig] = useState(adoptConfig(source.kind, source.config))
@@ -433,7 +446,7 @@ function Settings({ source, reload }) {
     setError("")
     setNotice("")
     try {
-      const payload = { name, description }
+      const payload = { name, description, visibility, ...(users ? { owner } : {}) }
       if (!sample) Object.assign(payload, { config: normalise(config, Boolean(config.data_connection)), secrets, clear })
       await api.updateSource(source.id, payload)
       setSecrets({ password: "", token: "" })
@@ -469,6 +482,9 @@ function Settings({ source, reload }) {
         <Field label="Description">
           <input value={description} onChange={(event) => setDescription(event.target.value)} maxLength={500} />
         </Field>
+        {user?.username ? (
+          <Sharing noun="data source" value={visibility} onChange={setVisibility} owner={owner} users={users} onOwner={setOwner} />
+        ) : null}
       </section>
       {sample ? (
         <p className="hint">The sample warehouse is a local DuckDB file with made-up retail data. It has no connection settings.</p>
@@ -485,6 +501,8 @@ function Settings({ source, reload }) {
             sourceId={source.id}
             clear={clear}
             setClear={setClear}
+            appCredentials={source.app_credentials}
+            visibility={visibility}
           />
         </section>
       )}

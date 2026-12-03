@@ -90,17 +90,20 @@ function Workspace({ user, auth, onSignOut }) {
           <span className="logo" aria-hidden="true" />
           ChartFlow
         </a>
-        {admin ? (
-          <a className="button new" href="#/new">
-            <Icon name="plus" /> New data source
-          </a>
-        ) : null}
+        <a className="button new" href="#/new">
+          <Icon name="plus" /> New data source
+        </a>
         <p className="label">Data sources</p>
         <nav className="kb-list" aria-label="Data sources">
           {sources.map((item) => (
-            <a key={item.id} href={`#/ds/${item.id}`} aria-current={item.id === active ? "page" : undefined}>
+            <a key={item.id} href={`#/ds/${item.id}`} aria-current={item.id === active ? "page" : undefined} title={auth ? `${item.visibility === "public" ? "Public" : "Private"}, owned by ${item.owner}` : undefined}>
               <Icon name="database" size={15} />
               <span>{item.name}</span>
+              {item.visibility === "public" ? (
+                <span className="shared" title={`Public, owned by ${item.owner}`}>
+                  <Icon name="globe" size={12} />
+                </span>
+              ) : null}
               <small>{item.dialect}</small>
             </a>
           ))}
@@ -125,12 +128,12 @@ function Workspace({ user, auth, onSignOut }) {
         {route.name === "chat" ? <Chat key={route.id} id={route.id} /> : null}
         {route.name === "manage" ? (
           <div className="page">
-            <Manage key={route.id} id={route.id} onChange={refresh} />
+            <Manage key={route.id} id={route.id} user={user} admin={admin} onChange={refresh} />
           </div>
         ) : null}
-        {route.name === "new" && admin ? (
+        {route.name === "new" ? (
           <div className="page">
-            <NewDataSource onChange={refresh} />
+            <NewDataSource auth={auth} admin={admin} onChange={refresh} />
           </div>
         ) : null}
         {route.name === "models" && admin ? (
@@ -160,7 +163,7 @@ function Workspace({ user, auth, onSignOut }) {
         ) : null}
         {route.name === "home" && loaded && sources.length === 0 ? (
           <div className="page">
-            {admin ? <NewDataSource welcome onChange={refresh} /> : <p className="banner">No data sources yet. Ask an admin to add one.</p>}
+            <NewDataSource welcome auth={auth} admin={admin} onChange={refresh} />
           </div>
         ) : null}
       </div>

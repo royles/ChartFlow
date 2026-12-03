@@ -45,7 +45,7 @@ function Result({ result }) {
 }
 
 // The connection details for one data source. Secrets are only ever typed here, never shown back.
-export default function ConnectionForm({ kind, config, setConfig, secrets, setSecrets, secretsSet, sourceId, clear, setClear }) {
+export default function ConnectionForm({ kind, config, setConfig, secrets, setSecrets, secretsSet, sourceId, clear, setClear, appCredentials = true, visibility }) {
   const [useConnection, setUseConnection] = useState(Boolean(config.data_connection))
   const [test, setTest] = useState(null)
   const [testing, setTesting] = useState(false)
@@ -74,7 +74,7 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
 
   return (
     <>
-      {kind === "impala" ? (
+      {kind === "impala" && (appCredentials || useConnection) ? (
         <label className="inline-check">
           <input
             type="checkbox"
@@ -138,7 +138,10 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
             </Field>
           ) : null}
           {password ? (
-            <Field label="Password" hint="Stored on the server with owner-only permissions. CDW_PASSWORD from the environment is used if left empty.">
+            <Field
+              label="Password"
+              hint={`Stored on the server with owner-only permissions.${appCredentials ? " CDW_PASSWORD from the environment is used if left empty." : ""}`}
+            >
               <input
                 type="password"
                 value={secrets.password}
@@ -154,7 +157,7 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
             </Field>
           ) : null}
           {auth === "jwt" ? (
-            <Field label="JWT token" hint="CDW_JWT from the environment is used if left empty.">
+            <Field label="JWT token" hint={appCredentials ? "CDW_JWT from the environment is used if left empty." : "Stored on the server with owner-only permissions."}>
               <input
                 type="password"
                 value={secrets.token}
@@ -190,6 +193,12 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
           : "The account above signs in, and each query runs as the person or agent's user (X-Trino-User). Trino's impersonation rules must allow it."}{" "}
         Warehouse permissions then apply per user, whether they ask in the app, through the API or through MCP.
       </p>
+      {visibility === "public" && !config.do_as ? (
+        <p className="notice">
+          This data source is public and do-as is off, so everyone who can use ChartFlow queries the warehouse with the account
+          above. Turn on do-as to have the warehouse check each user instead.
+        </p>
+      ) : null}
       <div className="row">
         <button type="button" className="secondary" onClick={runTest} disabled={testing}>
           {testing ? "Testing…" : "Test connection"}
