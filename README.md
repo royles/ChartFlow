@@ -18,10 +18,11 @@ question ──► find tables ──► LLM plans SQL (Trino / Impala) ──�
 
 - **Data sources.** Cloudera Data Warehouse (Impala), Trino, or the bundled sample retail DuckDB. Add several. Connections use SQLAlchemy (`impyla`, `trino`, `duckdb-engine`). On Cloudera AI an Impala source can use a project data connection.
 - **Explore.** Switch tables on or off, describe them, preview rows, and see the common values and range of any column.
-- **Chart builder (no LLM).** Pick a table, a measure and a grouping; the SQL is written in the source's dialect and can be edited.
+- **Chart builder (no LLM).** Pick a table, a measure and a grouping; the measure list only offers columns of a fitting type (Sum and Average need numbers; Smallest and Largest also take dates; a date grain needs a date column); the SQL is written in the source's dialect and can be edited.
 - **Ask.** With an LLM set, a short agent loop reads the schema, tries exploratory queries, writes the final SQL, and explains the chart. A failed query is fed back so the model can fix it. Without an LLM it points to the likely tables.
 - **Chart choice follows the data.** One number is a single value; time with a measure is a line; categories are bars (horizontal when labels are long); two categories are grouped, stacked or a heatmap; two measures are a scatter; one measure is a histogram; text is a table. The chat offers the other types that fit. Long category lists are trimmed with a note.
 - **Accessible by default.** Colour-blind-safe Okabe-Ito colours darkened to 3:1 contrast on white (with a lighter set on dark pages, and a test that enforces both), line dashes and point shapes in addition to colour, direct bar labels, axis titles, zero baselines for bars, a text description and a data table under every chart. PNG and SVG downloads.
+- **Only real data.** Every query is checked before it runs: it must read catalog tables, with no typed-in rows or values, no column renamed as a different column, and no join between unrelated types (for example an id to an email). The LLM is told the same, and its explanation may only use values from the result.
 - **Judge.** The judge model scores the SQL against the question and the chart for suitability, honesty and readability, and checks that the written answer is supported by the data. It can suggest a better query. Deterministic accessibility checks run on every chart without a model.
 - **Quality.** Every answer is audited with its SQL, models, ratings and scores. Export JSONL or CSV.
 

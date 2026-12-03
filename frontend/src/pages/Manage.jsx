@@ -262,7 +262,12 @@ const AGGREGATES = [
   ["max", "Largest"],
 ]
 const GRAINS = ["", "day", "week", "month", "quarter", "year"]
-const NUMERIC = /(int|decimal|numeric|double|float|real|number|bigint|smallint|tinyint)/i
+// Which column kinds each measure accepts. Counting works on anything.
+const MEASURE_KINDS = { sum: ["numeric"], avg: ["numeric"], min: ["numeric", "temporal"], max: ["numeric", "temporal"] }
+const measureColumns = (table, aggregate) => {
+  const kinds = MEASURE_KINDS[aggregate]
+  return (table?.columns || []).filter((column) => !kinds || kinds.includes(column.kind))
+}
 
 // Pick a table, a measure and a way to group it; the SQL is written in the source's dialect, and can be edited.
 function Builder({ source, tables }) {
@@ -278,9 +283,9 @@ function Builder({ source, tables }) {
   useEffect(() => {
     if (!table) return
     const isKey = (column) => /(^id$|_id$|^key$|_key$)/i.test(column.name)
-    const numbers = table.columns.filter((column) => NUMERIC.test(column.type) && !isKey(column))
-    const dates = table.columns.find((column) => /(date|time)/i.test(column.type))
-    const labels = table.columns.find((column) => !NUMERIC.test(column.type) && !/(date|time)/i.test(column.type))
+    const numbers = table.columns.filter((column) => column.kind === "numeric" && !isKey(column))
+    const dates = table.columns.find((column) => column.kind === "temporal")
+    const labels = table.columns.find((column) => column.kind !== "numeric" && column.kind !== "temporal")
     setForm({
       measure: numbers[0]?.name || "",
       aggregate: numbers.length ? "sum" : "count",
@@ -290,7 +295,13 @@ function Builder({ source, tables }) {
   }, [tableId])
 
   const column = table?.columns.find((item) => item.name === form.dimension)
-  const isDate = column && /(date|time)/i.test(column.type)
+  const isDate = column?.kind === "temporal"
+  const measures = measureColumns(table, form.aggregate)
+
+  function pickAggregate(aggregate) {
+    const fits = measureColumns(table, aggregate).some((item) => item.name === form.measure)
+    setForm({ ...form, aggregate, measure: fits || aggregate === "count" ? form.measure : "" })
+  }
 
   async function write() {
     setError("")
@@ -335,7 +346,7 @@ function Builder({ source, tables }) {
         </Field>
         <div className="split">
           <Field label="Measure">
-            <select value={form.aggregate} onChange={(event) => setForm({ ...form, aggregate: event.target.value })}>
+            <select value={form.aggregate} onChange={(event) => pickAggregate(event.target.value)}>
               {AGGREGATES.map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
@@ -343,12 +354,12 @@ function Builder({ source, tables }) {
               ))}
             </select>
           </Field>
-          <Field label="of column">
+          <Field label="of column" hint={MEASURE_KINDS[form.aggregate] ? `Only ${MEASURE_KINDS[form.aggregate].join(" or ")} columns fit ${form.aggregate}.` : ""}>
             <select value={form.measure} onChange={(event) => setForm({ ...form, measure: event.target.value })} disabled={form.aggregate === "count"}>
               <option value="">(rows)</option>
-              {table?.columns.map((item) => (
+              {measures.map((item) => (
                 <option key={item.name} value={item.name}>
-                  {item.name}
+                  {item.name} ({item.type})
                 </option>
               ))}
             </select>

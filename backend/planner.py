@@ -44,6 +44,9 @@ Rules for the final query:
 - For rankings, ORDER BY the measure DESC and LIMIT 10 unless the question says otherwise.
 - If a filter value is uncertain (spelling, case), check it with an exploratory query first.
 - Leave chart.type as "auto" unless the question names a chart type (bar, line, pie, scatter, heatmap, table...). The app picks the best chart for the data it gets back.
+- Use only real data. Never invent, estimate or type in values: no VALUES lists, no literal numbers or strings as output columns, no made-up rows. Every output column must be a table column or an aggregate or expression of table columns.
+- Keep each column's own name. Never alias a column as the name of a different column (do not return email AS vin). Join only on columns that hold the same kind of value (id to id, not id to a name or email), and aggregate SUM or AVG only over numeric columns.
+- If the tables cannot answer the question, say so with a final query on the closest real columns and put the gap in "assumptions"; do not fabricate.
 - State any assumption you made (date range, metric definition) in "assumptions".
 """
 
@@ -58,7 +61,7 @@ First rows:
 The app drew: {chart}.
 {assumptions}
 Reply with ONE JSON object and nothing else:
-{{"narrative": "Two to four sentences. Start with the direct answer, quoting the key numbers. Then one notable pattern or caveat. Use only numbers that appear in the result. Say so if the result is empty or truncated.", "title": "A clear chart title of at most 70 characters"}}"""
+{{"narrative": "Two to four sentences. Start with the direct answer, quoting the key numbers. Then one notable pattern or caveat. Use only numbers and values that appear in the result; never add facts from elsewhere. Say so if the result is empty or truncated.", "title": "A clear chart title of at most 70 characters"}}"""
 
 
 def parse_json(text: str) -> dict:

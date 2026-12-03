@@ -11,7 +11,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from backend import db, progress, security, warehouse
+from backend import coltypes, db, progress, security, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 
 MAX_TABLES = 300
@@ -151,7 +151,8 @@ def get_table(source_id: str, table_id: str) -> dict:
 def public_table(row: dict, source: dict | None = None, with_sample: bool = True) -> dict:
     out = {
         "id": row["id"], "schema": row["schema_name"], "table": row["table_name"], "included": bool(row["included"]),
-        "description": row["description"], "columns": row["columns"] or [],
+        "description": row["description"],
+        "columns": [{**column, "kind": coltypes.kind_of(column.get("type"))} for column in row["columns"] or []],
     }
     if source is not None:
         out["qualified"] = warehouse.qualified_name(source, row["schema_name"], row["table_name"])

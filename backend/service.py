@@ -12,7 +12,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from backend import advanced, audit, catalog, chats, charts, db, dialects, judge, model_settings, planner, security, sql_guard, warehouse
+from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, model_settings, planner, security, sql_guard, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import max_rows, query_timeout
 
@@ -304,7 +304,10 @@ def find_data(ref: str, question: str, limit: int = 6) -> dict:
 def _execute(source: dict, sql: str, limit: int = 0) -> dict:
     """Guard and run one query. `limit` 0 means the configured row cap."""
     cap = min(limit, max_rows()) if limit else max_rows()
-    allowed = [{"schema_name": r["schema_name"], "table_name": r["table_name"]} for r in catalog.tables_of(source["id"], included_only=True)]
+    allowed = [
+        {"schema_name": r["schema_name"], "table_name": r["table_name"], "columns": r["columns"] or []}
+        for r in catalog.tables_of(source["id"], included_only=True)
+    ]
     config = source["config"] or {}
     checked = sql_guard.check(
         sql, source["dialect"], allowed, warehouse.default_schema(source["kind"], config), str(config.get("catalog") or ""), cap
@@ -495,7 +498,8 @@ def build_query(ref: str, payload: dict) -> dict:
     """Write the SQL for 'measure by dimension' on one table, in the data source's dialect."""
     source = resolve(ref)
     row = catalog.get_table(source["id"], str(payload.get("table_id") or ""))
-    columns = {c["name"] for c in row["columns"] or []}
+    kinds = {c["name"]: coltypes.kind_of(c.get("type")) for c in row["columns"] or []}
+    columns = set(kinds)
     dialect = source["dialect"]
     dimension = str(payload.get("dimension") or "").strip()
     measure = str(payload.get("measure") or "").strip()
@@ -508,6 +512,9 @@ def build_query(ref: str, payload: dict) -> dict:
             raise BadRequest(f"The {label} {name!r} is not a column of {row['table_name']}.")
     if not dimension and not measure:
         raise BadRequest("Choose a dimension, a measure, or both.")
+    _check_measure_type(aggregate, measure, kinds)
+    if grain and dimension and kinds.get(dimension) != "temporal":
+        raise BadRequest(f"A date grain needs a date or time column, but {dimension!r} is {kinds.get(dimension)}.")
     if aggregate != "count" and not measure and dimension:
         aggregate = "count"
     table = warehouse.qualified_name(source, row["schema_name"], row["table_name"])
@@ -539,6 +546,26 @@ def build_query(ref: str, payload: dict) -> dict:
         sql += f"\nORDER BY {ordering}"
     sql += f"\nLIMIT {limit}"
     return {"sql": sql}
+
+
+_MEASURE_KINDS = {
+    "sum": ("numeric",),
+    "avg": ("numeric",),
+    "min": ("numeric", "temporal"),
+    "max": ("numeric", "temporal"),
+}
+
+
+def _check_measure_type(aggregate: str, measure: str, kinds: dict) -> None:
+    """Sum and average need numbers; smallest and largest also work on dates. Counting works on anything."""
+    allowed = _MEASURE_KINDS.get(aggregate)
+    if not measure or allowed is None:
+        return
+    if kinds.get(measure) not in allowed:
+        raise BadRequest(
+            f"{aggregate.upper()} needs a {' or '.join(allowed)} column, but {measure!r} is {kinds.get(measure)}. "
+            "Pick another column, or count the rows instead."
+        )
 
 
 def _truncate(dialect: str, grain: str, column: str) -> str:

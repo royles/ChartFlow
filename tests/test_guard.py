@@ -70,3 +70,35 @@ class GuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+TYPED = [
+    {"schema_name": "sales", "table_name": "cars", "columns": [{"name": "vin", "type": "varchar"}, {"name": "price", "type": "double"}, {"name": "owner_id", "type": "bigint"}]},
+    {"schema_name": "sales", "table_name": "owners", "columns": [{"name": "id", "type": "bigint"}, {"name": "email", "type": "varchar"}]},
+]
+
+
+class RealDataTests(unittest.TestCase):
+    def run_check(self, sql, dialect="trino"):
+        return sql_guard.check(sql, dialect, TYPED, "sales", "", 100)
+
+    def test_real_columns_and_joins_pass(self):
+        self.run_check("SELECT c.vin, o.email AS owner_email, SUM(c.price) AS total FROM cars c JOIN owners o ON c.owner_id = o.id GROUP BY 1, 2")
+
+    def test_typed_in_values_are_refused(self):
+        for sql in ("SELECT 'WVWZZZ' AS vin FROM cars", "SELECT vin, 42 AS price FROM cars", "SELECT * FROM (VALUES ('a')) AS t(vin)", "SELECT 1"):
+            with self.assertRaises(BadRequest, msg=sql):
+                self.run_check(sql)
+
+    def test_aggregates_and_labels_derived_from_data_pass(self):
+        self.run_check("SELECT CASE WHEN price > 10 THEN 'high' ELSE 'low' END AS band, COUNT(*) AS cars FROM cars GROUP BY 1")
+
+    def test_a_column_renamed_as_another_column_is_refused(self):
+        with self.assertRaisesRegex(BadRequest, "different column"):
+            self.run_check("SELECT o.email AS vin FROM owners o")
+
+    def test_a_join_on_unrelated_types_is_refused(self):
+        with self.assertRaisesRegex(BadRequest, "same kind of value"):
+            self.run_check("SELECT c.vin FROM cars c JOIN owners o ON c.vin = o.id")
+        with self.assertRaisesRegex(BadRequest, "same kind of value"):
+            self.run_check("SELECT vin FROM cars JOIN owners ON vin = owners.id")

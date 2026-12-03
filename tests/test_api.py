@@ -98,6 +98,21 @@ class ApiTests(unittest.TestCase):
         self.assertIn("date_trunc('month'", sql)
         self.assertEqual(self.http.post(self.url("/query"), json={"sql": sql}).status_code, 200)
 
+    def test_builder_refuses_a_measure_of_the_wrong_type(self):
+        tables = {t["table"]: t for t in self.http.get(self.url("/tables")).json()["tables"]}
+        orders = tables["orders"]
+        self.assertTrue(all("kind" in column for column in orders["columns"]))
+        text = next(c["name"] for c in orders["columns"] if c["kind"] == "text")
+        number = next(c["name"] for c in orders["columns"] if c["kind"] == "numeric")
+        for aggregate in ("sum", "avg"):
+            reply = self.http.post(self.url("/builder"), json={"table_id": orders["id"], "aggregate": aggregate, "measure": text, "dimension": text})
+            self.assertEqual(reply.status_code, 400, aggregate)
+            self.assertIn("numeric", reply.json()["detail"])
+        counted = self.http.post(self.url("/builder"), json={"table_id": orders["id"], "aggregate": "count_distinct", "measure": text, "dimension": text})
+        self.assertEqual(counted.status_code, 200)
+        grain = self.http.post(self.url("/builder"), json={"table_id": orders["id"], "aggregate": "sum", "measure": number, "dimension": text, "grain": "month"})
+        self.assertEqual(grain.status_code, 400)
+
     def test_ask_without_an_llm_explores(self):
         self.set_llm(False)
         out = self.http.post(self.url("/ask"), json={"question": "revenue by region", "source": "ui"}).json()
