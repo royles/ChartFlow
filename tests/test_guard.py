@@ -105,3 +105,44 @@ class RealDataTests(unittest.TestCase):
             self.run_check("SELECT c.vin FROM cars c JOIN owners o ON c.vin = o.id")
         with self.assertRaisesRegex(BadRequest, "same kind of value"):
             self.run_check("SELECT vin FROM cars JOIN owners ON vin = owners.id")
+
+
+class LenientTests(unittest.TestCase):
+    SQL = "SELECT date_format(date_parse(sale_date, '%c/%e/%Y'), '%Y-%m') AS month, CAST(price AS DOUBLE) AS p FROM t GROUP BY 1"
+
+    def test_trino_parsing_returns_null_for_bad_values(self):
+        softer = sql_guard.lenient(self.SQL, "trino")
+        self.assertIn("TRY(DATE_PARSE(sale_date", softer)
+        self.assertIn("TRY_CAST(price AS DOUBLE)", softer)
+
+    def test_already_safe_or_other_dialects_are_left_alone(self):
+        safe = "SELECT try(date_parse(a, '%Y')) AS y FROM t"
+        self.assertNotIn("TRY(TRY(", sql_guard.lenient(safe, "trino").upper())
+        self.assertEqual(sql_guard.lenient(self.SQL, "impala"), self.SQL)
+        self.assertEqual(sql_guard.lenient("SELECT 1 AS n FROM t", "trino"), "SELECT 1 AS n FROM t")
+
+    def test_recognises_trino_parse_failures(self):
+        self.assertTrue(sql_guard.is_parse_failure('message="Invalid format: "a42CLDR0156661577879108""'))
+        self.assertFalse(sql_guard.is_parse_failure("Table not found"))
+
+    def test_a_failing_parse_is_retried_with_bad_values_blank(self):
+        from backend import service
+
+        calls = []
+
+        def fake_run(source, sql, cap, timeout=0):
+            calls.append(sql)
+            if "TRY(" not in sql:
+                from backend.errors import BadRequest
+
+                raise BadRequest('The warehouse rejected the query: Invalid format: "a42CLDR"')
+            return {"columns": [], "rows": [], "truncated": False}
+
+        original = service.warehouse.run
+        service.warehouse.run = fake_run
+        try:
+            out = service._run_leniently({"dialect": "trino"}, self.SQL, 100)
+        finally:
+            service.warehouse.run = original
+        self.assertTrue(out["lenient"])
+        self.assertEqual(len(calls), 2)

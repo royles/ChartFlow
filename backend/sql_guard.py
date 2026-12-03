@@ -181,3 +181,39 @@ def _check_joins(tree: exp.Expression, columns: dict, used: list[tuple[str, str]
                 f"{left.sql()} ({kind(left)}) is compared with {right.sql()} ({kind(right)}). "
                 "Join on columns that hold the same kind of value."
             )
+
+
+def lenient(sql: str, dialect: str) -> str:
+    """The same query with text-to-date and text-to-number conversions that return NULL for a bad value instead of failing.
+
+    Only Trino needs this: it stops a whole query when one value cannot be parsed. Returns `sql` unchanged when nothing applies.
+    """
+    if dialect != "trino":
+        return sql
+    try:
+        tree = sqlglot.parse_one(sql, read="trino")
+    except SqlglotError:
+        return sql
+    changed = []
+
+    def soften(node):
+        if isinstance(node, exp.StrToTime) and not _in_try(node):
+            changed.append(node)
+            return exp.Anonymous(this="TRY", expressions=[node.copy()])
+        if type(node) is exp.Cast and not isinstance(node.this, exp.Literal):
+            changed.append(node)
+            return exp.TryCast(this=node.this, to=node.args["to"])
+        return node
+
+    softened = tree.transform(soften)
+    return softened.sql(dialect="trino") if changed else sql
+
+
+def _in_try(node: exp.Expression) -> bool:
+    parent = node.parent
+    return parent is not None and (type(parent).__name__ == "Try" or str(getattr(parent, "name", "")).upper() == "TRY")
+
+
+def is_parse_failure(message: str) -> bool:
+    text = str(message).lower()
+    return any(marker in text for marker in ("invalid format", "cannot cast", "invalid date", "cannot be cast", "invalid_cast_argument", "failed to parse"))

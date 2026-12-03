@@ -327,8 +327,21 @@ def _execute(source: dict, sql: str, limit: int = 0, staged: list[dict] | None =
     if any(not schema and name in names for schema, name in checked.tables):
         out = uploads.run(source, checked, staged, cap, query_timeout(), lambda text: warehouse.run(source, text, cap, query_timeout()))
     else:
-        out = warehouse.run(source, checked.sql, cap, query_timeout())
+        out = _run_leniently(source, checked.sql, cap)
     out["sql"] = checked.sql
+    return out
+
+
+def _run_leniently(source: dict, sql: str, cap: int) -> dict:
+    """Run the query. If one unreadable value in a text column stops it, run it again so such values become blank."""
+    try:
+        return warehouse.run(source, sql, cap, query_timeout())
+    except BadRequest as exc:
+        softer = sql_guard.lenient(sql, source["dialect"]) if sql_guard.is_parse_failure(str(exc)) else sql
+        if softer == sql:
+            raise
+    out = warehouse.run(source, softer, cap, query_timeout())
+    out["lenient"] = True
     return out
 
 
@@ -438,6 +451,8 @@ def ask(
         _record_failure(source, question, source_kind, conversation_id, str(exc), cfg)
         raise
     out = agent["result"]
+    if out.pop("lenient", False):
+        agent["assumptions"] = [*agent["assumptions"], "Some values could not be read as dates or numbers, so they are left blank rather than stopping the query."]
     hint = dict(agent["chart"])
     if not _NAMED_CHART.search(question):
         hint.pop("type", None)  # the first chart follows best practice for the data unless the person named a type
