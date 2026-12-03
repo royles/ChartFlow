@@ -124,3 +124,18 @@ class TestConnectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SignInHintTests(unittest.TestCase):
+    def test_a_401_gets_sign_in_advice(self):
+        server = _Server(handler({"cliservice": 401}))
+        try:
+            result = warehouse.test(
+                "impala",
+                {"host": "127.0.0.1", "port": server.port, "http_path": "cliservice", "use_ssl": False, "auth": "ldap", "username": "ana", "database": "default"},
+                {"password": "pw"},
+            )
+        finally:
+            server.close()
+        self.assertFalse(result["ok"])
+        self.assertIn("workload user name", result["detail"])

@@ -441,6 +441,10 @@ def test(kind: str, config: dict, secrets: dict, app_credentials: bool = True) -
             except Exception:
                 found = ""
             detail = f"{found} (The driver said: {detail})" if found else detail
+        if kind == "impala" and ("401" in detail or "invalid credentials" in detail.lower()):
+            detail += (" The endpoint is reachable, so the sign-in is what was refused. Use the CDP workload user name (not the email address) "
+                       "and the workload password, re-enter the password on this data source (a saved one is used before CDW_PASSWORD), "
+                       "and if it was just changed, synchronise users for the environment in the Management Console and wait a few minutes.")
         return {"ok": False, "latency_ms": int((time.monotonic() - started) * 1000), "detail": _redact(detail, secrets)}
     finally:
         if engine is not None:
