@@ -13,7 +13,7 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from backend import accesslog, advanced, audit, chats, charts, judge, model_settings, model_test, progress, security, service, tools, warehouse
+from backend import accesslog, advanced, audit, chats, charts, judge, model_settings, model_test, progress, security, service, tools, uploads, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
 from backend.security import oauth, routes as auth_routes
@@ -302,7 +302,20 @@ def build_query(ref: str, payload: dict) -> dict:
 @app.post("/api/data-sources/{ref}/ask")
 def ask(ref: str, payload: dict) -> dict:
     source = "ui" if payload.get("source") == "ui" else "api"
-    return _call(lambda: service.ask(ref, str(payload.get("question") or ""), source, str(payload.get("conversation_id") or "")))
+    return _call(lambda: service.ask(
+        ref, str(payload.get("question") or ""), source, str(payload.get("conversation_id") or ""),
+        payload.get("upload_ids") or [], payload.get("files") or [],
+    ))
+
+
+@app.post("/api/uploads")
+def stage_upload(payload: dict) -> dict:
+    return _call(lambda: uploads.stage(str(payload.get("content") or ""), str(payload.get("name") or ""), str(payload.get("conversation_id") or "")))
+
+
+@app.delete("/api/uploads/{upload_id}", status_code=204)
+def delete_upload(upload_id: str) -> None:
+    _call(lambda: uploads.remove(upload_id))
 
 
 @app.get("/api/data-sources/{ref}/conversations")

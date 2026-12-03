@@ -109,9 +109,9 @@ def render_chart(
     }, png)
 
 
-def ask_for_chart(data_source: str, question: str, source: str = "mcp") -> Reply:
-    """Let the built-in LLM write the query, draw the chart and explain it."""
-    out = service.ask(data_source, question, source)
+def ask_for_chart(data_source: str, question: str, csv: str = "", source: str = "mcp") -> Reply:
+    """Let the built-in LLM write the query, draw the chart and explain it. `csv` is optional data to query with the source's tables."""
+    out = service.ask(data_source, question, source, files=[{"name": "data.csv", "content": csv}] if csv.strip() else None)
     if out["mode"] != "llm":
         return Reply({
             "mode": out["mode"], "interaction_id": out.get("interaction_id"), "message": out["narrative"],
@@ -158,7 +158,7 @@ CATALOG = [
                 {"name": "x", "type": "string"}, {"name": "y", "type": "string"}, {"name": "color", "type": "string"},
                 {"name": "title", "type": "string"}, {"name": "question", "type": "string", "help": "The question this answers; helps choose the chart"}], "fn": render_chart},
     {"name": "ask_for_chart", "description": "Ask in plain English. The app's LLM finds the data, writes the SQL, draws the chart and explains it.",
-     "params": [{"name": "data_source", "type": "string", "required": True}, {"name": "question", "type": "text", "required": True}], "fn": ask_for_chart},
+     "params": [{"name": "data_source", "type": "string", "required": True}, {"name": "question", "type": "text", "required": True}, {"name": "csv", "type": "text", "required": False}], "fn": ask_for_chart},
     {"name": "review_chart", "description": "Have the judge model check an answer's SQL, chart and wording.",
      "params": [{"name": "interaction_id", "type": "string", "required": True}], "fn": review_chart},
     {"name": "rate_chart", "description": "Record up or down feedback on an answer.",

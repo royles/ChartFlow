@@ -30,8 +30,22 @@ def _question(prompt: str) -> str:
     return found.group(1) if found else ""
 
 
+QUARTERLY = (
+    "SELECT date_trunc('quarter', order_date) AS quarter, sales_channel AS sales_channel, SUM(total_revenue) AS total_sales "
+    "FROM uploaded_data GROUP BY 1, 2 ORDER BY 1"
+)
+VS_TARGET = (
+    "SELECT u.region AS region, SUM(o.revenue) AS revenue, MAX(u.target) AS target FROM orders o "
+    "JOIN stores s ON o.store_id = s.store_id JOIN uploaded_targets u ON u.region = s.region GROUP BY 1 ORDER BY 1"
+)
+
+
 def _analyst(prompt: str) -> str:
     question = _question(prompt)
+    if "TABLE uploaded_targets" in prompt:
+        return json.dumps({"action": "final", "sql": VS_TARGET, "chart": {"type": "auto"}, "assumptions": []})
+    if "TABLE uploaded_data" in prompt:
+        return json.dumps({"action": "final", "sql": QUARTERLY, "chart": {"type": "auto"}, "assumptions": []})
     if "region" in question:
         sql = BY_REGION
     elif "unsafe" in question:

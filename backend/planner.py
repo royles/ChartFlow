@@ -47,6 +47,7 @@ Rules for the final query:
 - Use only real data. Never invent, estimate or type in values: no VALUES lists, no literal numbers or strings as output columns, no made-up rows. Every output column must be a table column or an aggregate or expression of table columns.
 - Keep each column's own name. Never alias a column as the name of a different column (do not return email AS vin). Join only on columns that hold the same kind of value (id to id, not id to a name or email), and aggregate SUM or AVG only over numeric columns.
 - If the tables cannot answer the question, say so with a final query on the closest real columns and put the gap in "assumptions"; do not fabricate.
+- Tables named uploaded_... are data the person attached to this chat. Query them like any other table: they are real data. They may be the only table a question needs, or be joined to the other tables on matching columns. Use their column names exactly as listed.
 - State any assumption you made (date range, metric definition) in "assumptions".
 """
 

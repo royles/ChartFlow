@@ -64,6 +64,25 @@ def pretty(name: str) -> str:
 # Choosing a chart
 
 
+_NAMED = [
+    (re.compile(r"\bstack(ed|ing)?\b", re.I), "stacked_bar"),
+    (re.compile(r"\b(grouped|clustered|side[- ]by[- ]side)\b", re.I), "grouped_bar"),
+    (re.compile(r"\b(pie|donut|doughnut)\b", re.I), "donut"),
+    (re.compile(r"\bheat ?map\b", re.I), "heatmap"),
+    (re.compile(r"\bhistogram\b", re.I), "histogram"),
+    (re.compile(r"\bscatter\b", re.I), "scatter"),
+    (re.compile(r"\bline (chart|graph|plot)\b|\bas a line\b", re.I), "line"),
+    (re.compile(r"\barea (chart|graph)\b", re.I), "area"),
+    (re.compile(r"\b(bar|column) (chart|graph)\b|\bas a bar\b", re.I), "bar"),
+]
+
+
+def named_type(question: str) -> str:
+    """The chart type the question asks for in so many words, or ''."""
+    text = str(question or "")
+    return next((kind for pattern, kind in _NAMED if pattern.search(text)), "")
+
+
 def plan_chart(columns: list[dict], rows: list[list], question: str = "", hint: dict | None = None) -> dict:
     """Recommend a chart for a result and build its spec.
 

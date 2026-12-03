@@ -12,7 +12,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, model_settings, planner, security, sql_guard, starters, warehouse
+from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, model_settings, planner, security, sql_guard, starters, uploads, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import max_rows, query_timeout
 
@@ -312,18 +312,22 @@ def find_data(ref: str, question: str, limit: int = 6) -> dict:
 
 # --- queries and charts -----------------------------------------------------------------------
 
-def _execute(source: dict, sql: str, limit: int = 0) -> dict:
-    """Guard and run one query. `limit` 0 means the configured row cap."""
+def _execute(source: dict, sql: str, limit: int = 0, staged: list[dict] | None = None) -> dict:
+    """Guard and run one query. `limit` 0 means the configured row cap. `staged` are the uploads the query may read."""
     cap = min(limit, max_rows()) if limit else max_rows()
     allowed = [
         {"schema_name": r["schema_name"], "table_name": r["table_name"], "columns": r["columns"] or []}
         for r in catalog.tables_of(source["id"], included_only=True)
-    ]
+    ] + uploads.allowed(staged or [])
     config = source["config"] or {}
     checked = sql_guard.check(
         sql, source["dialect"], allowed, warehouse.default_schema(source["kind"], config), str(config.get("catalog") or ""), cap
     )
-    out = warehouse.run(source, checked.sql, cap, query_timeout())
+    names = {row["table_name"] for row in staged or []}
+    if any(not schema and name in names for schema, name in checked.tables):
+        out = uploads.run(source, checked, staged, cap, query_timeout(), lambda text: warehouse.run(source, text, cap, query_timeout()))
+    else:
+        out = warehouse.run(source, checked.sql, cap, query_timeout())
     out["sql"] = checked.sql
     return out
 
@@ -379,7 +383,9 @@ def rechart(interaction_id: str, chart_type: str = "auto", hint: dict | None = N
 
 # --- the built-in analyst ---------------------------------------------------------------------
 
-def ask(ref: str, question: str, source_kind: str = "api", conversation_id: str = "") -> dict:
+def ask(
+    ref: str, question: str, source_kind: str = "api", conversation_id: str = "", upload_ids: list | None = None, files: list | None = None
+) -> dict:
     """Question to SQL to chart to explanation.
 
     With an LLM set, it plans the query in a short loop and explains the result. Without one,
@@ -392,21 +398,24 @@ def ask(ref: str, question: str, source_kind: str = "api", conversation_id: str 
         raise BadRequest("Enter a question.")
     if conversation_id:
         chats.check(source["id"], conversation_id)
+    question, staged = _with_uploads(question, conversation_id, upload_ids, files)
     included = catalog.tables_of(source["id"], included_only=True)
-    if not included:
+    if not included and not staged:
         raise BadRequest("This data source has no tables switched on. Open Manage and refresh the catalog.")
     cfg = model_settings.load()
     brief = {"id": source["id"], "name": source["name"], "dialect": source["dialect"]}
     found = catalog.find(source, question, SHOWN_TABLES)
-    base = {"data_source": brief, "question": question}
+    base = {"data_source": brief, "question": question, "uploads": [uploads.public(row) for row in staged]}
 
     if not model_settings.llm_enabled(cfg):
         result = {**base, "mode": "explore", "tables": found["tables"][:5], "joins": found["joins"], "elapsed_ms": _elapsed(started),
                   "narrative": "No LLM is set, so I can only point to the data. Set one on the Models page for me to write the query and draw the chart, or pick a table and use the chart builder."}
-        return _finish(result, source, cfg, source_kind, conversation_id)
+        if staged:
+            result["narrative"] += " Your upload is kept for this chat as " + ", ".join(row["table_name"] for row in staged) + "."
+        return _finish(result, source, cfg, source_kind, conversation_id, staged)
 
     tables = [catalog.public_table(row, source) for row in included]
-    shown = tables if len(tables) <= SMALL_CATALOG else found["tables"]
+    shown = uploads.as_tables(staged) + (tables if len(tables) <= SMALL_CATALOG else found["tables"])
     shown_ids = {t["id"] for t in shown}
     others = [t for t in tables if t["id"] not in shown_ids]
     history = chats.recent_context(conversation_id)
@@ -423,7 +432,7 @@ def ask(ref: str, question: str, source_kind: str = "api", conversation_id: str 
     try:
         agent = planner.run(
             cfg, source, question, shown, others, found["joins"], history,
-            lambda sql, limit: _execute(source, sql, limit), describe, max(1, advanced.get("agent_steps")),
+            lambda sql, limit: _execute(source, sql, limit, staged), describe, max(1, advanced.get("agent_steps")),
         )
     except BadRequest as exc:
         _record_failure(source, question, source_kind, conversation_id, str(exc), cfg)
@@ -432,6 +441,8 @@ def ask(ref: str, question: str, source_kind: str = "api", conversation_id: str 
     hint = dict(agent["chart"])
     if not _NAMED_CHART.search(question):
         hint.pop("type", None)  # the first chart follows best practice for the data unless the person named a type
+    elif charts.normalize_type(hint.get("type")) in ("", "auto", None):
+        hint["type"] = charts.named_type(question) or hint.get("type")
     plan = charts.plan_chart(out["columns"], out["rows"], question, hint)
     out["rows"] = charts.sort_rows(plan, out["columns"], out["rows"])
     narrative = ""
@@ -455,14 +466,32 @@ def ask(ref: str, question: str, source_kind: str = "api", conversation_id: str 
         "steps": steps, "llm": {"provider": cfg["llm"]["provider"], "model": cfg["llm"]["model"]}, "elapsed_ms": _elapsed(started),
         "plan": plan,
     }
-    return _finish(result, source, cfg, source_kind, conversation_id)
+    return _finish(result, source, cfg, source_kind, conversation_id, staged)
+
+
+def _with_uploads(question: str, conversation_id: str, upload_ids: list | None, files: list | None) -> tuple[str, list[dict]]:
+    """Stage any table pasted into the question or sent as files, and gather everything the chat may query."""
+    ids = list(upload_ids or [])
+    for item in files or []:
+        if isinstance(item, dict) and str(item.get("content") or "").strip():
+            ids.append(uploads.stage(str(item["content"]), str(item.get("name") or ""), conversation_id)["id"])
+    words, pasted = uploads.extract(question)
+    if pasted:
+        ids.append(uploads.stage(pasted, "", conversation_id)["id"])
+        question = words
+    staged = uploads.resolve(conversation_id, ids)
+    if conversation_id:
+        uploads.attach(staged, conversation_id)
+    if not question.strip() and staged:
+        question = "Chart this data and tell me what stands out."
+    return question, staged
 
 
 def _elapsed(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
 
-def _finish(result: dict, source: dict, cfg: dict, source_kind: str, conversation_id: str) -> dict:
+def _finish(result: dict, source: dict, cfg: dict, source_kind: str, conversation_id: str, staged: list[dict] | None = None) -> dict:
     """Write the audit record, attach it to a chat, and start the background review."""
     plan = result.pop("plan", None)
     review = None
@@ -471,6 +500,8 @@ def _finish(result: dict, source: dict, cfg: dict, source_kind: str, conversatio
     if source_kind == "ui" and not conversation_id:
         conversation_id = chats.start(source["id"], result["question"])
     result["conversation_id"] = conversation_id or None
+    if conversation_id and staged:
+        uploads.attach(staged, conversation_id)
     try:
         interaction_id = audit.record({
             "source": source_kind, "source_id": source["id"], "source_name": source["name"], "dialect": source["dialect"],

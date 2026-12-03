@@ -120,13 +120,16 @@ def render_chart(
 
 
 @mcp.tool()
-def ask_for_chart(data_source: str, question: str):
+def ask_for_chart(data_source: str, question: str, csv: str = ""):
     """Ask in plain English. The app's own LLM finds the data, writes the SQL, draws the chart and explains it.
 
     Returns a PNG image (show it to the user inline), the explanation, the SQL and an interaction_id. When no LLM is set in the app, it returns the tables
     that look relevant instead; then use describe_data_source, run_query and render_chart yourself.
+
+    csv is optional CSV text (header row first, up to a few thousand rows) to analyse on its own or combine with the data source's tables.
+    It is staged as a table named uploaded_data; values are used exactly as given.
     """
-    return _guard(lambda: tools.ask_for_chart(data_source, question))
+    return _guard(lambda: tools.ask_for_chart(data_source, question, csv))
 
 
 @mcp.tool()

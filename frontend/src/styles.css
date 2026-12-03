@@ -382,6 +382,12 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 1
   line-height: 1.45;
 }
 .composer textarea:focus { outline: 0; }
+.uploads { max-width: 46rem; margin: 0 auto 0.4rem; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.uploads li { display: inline-flex; align-items: center; gap: 0.4rem; background: var(--sunken); border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.3rem 0.15rem 0.65rem; font-size: 0.8rem; }
+.uploads li.bad { background: transparent; border-color: transparent; color: var(--danger, #b3261e); }
+.uploads .icon { width: 1.4rem; height: 1.4rem; padding: 0; }
+.attach { width: 2.1rem; height: 2.1rem; padding: 0; flex: none; }
+.used-uploads { margin: 0.25rem 0 0; font-size: 0.78rem; color: var(--muted); }
 .send { width: 2.1rem; height: 2.1rem; padding: 0; border-radius: 9px; flex: none; }
 .keys { max-width: 46rem; margin: 0.4rem auto 0; font-size: 0.72rem; color: var(--muted); text-align: center; }
 kbd { background: var(--sunken); border: 1px solid var(--border); border-radius: 4px; padding: 0 0.3rem; }
@@ -572,7 +578,7 @@ button.score:disabled { cursor: default; }
 
 /* Chat: charts */
 .chat-main .thread-inner { max-width: 54rem; }
-.composer, .keys { max-width: 54rem; }
+.composer, .keys, .uploads { max-width: 54rem; }
 .chart-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 0.9rem 1.1rem 0.8rem;
   display: grid; gap: 0.6rem; min-width: 0;

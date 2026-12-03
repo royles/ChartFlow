@@ -55,7 +55,9 @@ def get(chat_id: str) -> dict:
     turns = [audit.public_item(item) for item in db.many(
         "SELECT * FROM interactions WHERE conversation_id = ? ORDER BY created_at, rowid", (chat_id,)
     )]
-    return {**row, "turns": turns}
+    from backend import uploads
+
+    return {**row, "turns": turns, "uploads": uploads.for_chat(chat_id)}
 
 
 def recent_context(chat_id: str, limit: int = 3) -> list[dict]:
@@ -72,6 +74,9 @@ def recent_context(chat_id: str, limit: int = 3) -> list[dict]:
 
 def delete(chat_id: str) -> None:
     _visible(chat_id, "id")
+    from backend import uploads
+
+    uploads.remove_chat(chat_id)
     db.execute("UPDATE interactions SET conversation_id = NULL WHERE conversation_id = ?", (chat_id,))
     if not db.execute("DELETE FROM conversations WHERE id = ?", (chat_id,)):
         raise NotFound("That chat no longer exists.")

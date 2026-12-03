@@ -29,9 +29,12 @@ export default function Chat({ id }) {
   const [loading, setLoading] = useState(true)
   const [history, setHistory] = useState(false)
   const end = useRef(null)
+  const [staged, setStaged] = useState([])
+  const [uploadError, setUploadError] = useState("")
 
   async function openChat(chat) {
     const saved = await api.getChat(chat)
+    setStaged(saved.uploads || [])
     setChatId(chat)
     setTurns(saved.turns.map(fromServer))
     setSelected(null)
@@ -98,13 +101,15 @@ export default function Chat({ id }) {
     setTurns((current) => current.map((turn) => (turn.id === turnId ? { ...turn, result: { ...turn.result, ...changes } } : turn)))
   }
 
-  async function ask(question) {
+  async function ask(typed) {
+    const question = typed || "Chart this data and tell me what stands out."
     const turn = { id: ++nextTurn, question, status: "pending" }
     setTurns((current) => [...current, turn])
     setBusy(true)
     try {
-      const result = await api.ask(id, { question, conversation_id: chatId || undefined })
+      const result = await api.ask(id, { question, conversation_id: chatId || undefined, upload_ids: staged.map((item) => item.id) })
       update(turn.id, { status: "done", result })
+      if (result.uploads) setStaged(result.uploads)
       if (result.conversation_id) {
         setChatId(result.conversation_id)
         localStorage.setItem(rememberKey(id), result.conversation_id)
@@ -118,7 +123,28 @@ export default function Chat({ id }) {
     }
   }
 
+  async function attach(file) {
+    setUploadError("")
+    try {
+      const staged_ = await api.uploadFile(file.name, await file.text(), chatId)
+      setStaged((current) => [...current, staged_])
+    } catch (err) {
+      setUploadError(`${file.name}: ${err.message}`)
+    }
+  }
+
+  async function detach(item) {
+    try {
+      await api.deleteUpload(item.id)
+      setStaged((current) => current.filter((other) => other.id !== item.id))
+    } catch (err) {
+      setUploadError(err.message)
+    }
+  }
+
   function newChat() {
+    setStaged([])
+    setUploadError("")
     setChatId(null)
     setTurns([])
     setSelected(null)
@@ -225,7 +251,7 @@ export default function Chat({ id }) {
           </div>
         </div>
 
-        <Composer onSend={ask} busy={busy} />
+        <Composer onSend={ask} busy={busy} staged={staged} error={uploadError} onAttach={attach} onDetach={detach} />
       </div>
 
       {open ? (
@@ -307,9 +333,14 @@ function EmptyState({ source, onPick }) {
   )
 }
 
-function Composer({ onSend, busy }) {
+function Composer({ onSend, busy, staged, error, onAttach, onDetach }) {
   const [value, setValue] = useState("")
   const box = useRef(null)
+  const picker = useRef(null)
+
+  function files(list) {
+    Array.from(list || []).forEach(onAttach)
+  }
 
   useEffect(() => {
     box.current?.focus()
@@ -324,7 +355,7 @@ function Composer({ onSend, busy }) {
 
   function submit() {
     const question = value.trim()
-    if (!question || busy) return
+    if ((!question && !staged.length) || busy) return
     onSend(question)
     setValue("")
     requestAnimationFrame(resize)
@@ -338,13 +369,50 @@ function Composer({ onSend, busy }) {
   }
 
   return (
-    <div className="composer-wrap">
+    <div
+      className="composer-wrap"
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => {
+        event.preventDefault()
+        files(event.dataTransfer.files)
+      }}
+    >
+      {staged.length || error ? (
+        <ul className="uploads" aria-label="Uploaded data">
+          {staged.map((item) => (
+            <li key={item.id} title={item.columns.map((column) => `${column.name} (${column.type})`).join(", ")}>
+              <Icon name="table" size={13} />
+              <span>
+                <strong>{item.table}</strong> · {item.row_count.toLocaleString()} rows
+              </span>
+              <button type="button" className="ghost icon" aria-label={`Remove ${item.label}`} onClick={() => onDetach(item)}>
+                <Icon name="close" size={12} />
+              </button>
+            </li>
+          ))}
+          {error ? <li className="bad" role="alert">{error}</li> : null}
+        </ul>
+      ) : null}
       <div className="composer">
+        <input
+          ref={picker}
+          type="file"
+          hidden
+          multiple
+          accept=".csv,.tsv,.txt,text/csv,text/plain,text/tab-separated-values"
+          onChange={(event) => {
+            files(event.target.files)
+            event.target.value = ""
+          }}
+        />
+        <button type="button" className="ghost icon attach" aria-label="Attach a CSV file" title="Attach a CSV file to query with this data source" onClick={() => picker.current?.click()}>
+          <Icon name="attach" />
+        </button>
         <textarea
           ref={box}
           rows={1}
           value={value}
-          placeholder="Ask for a chart, e.g. revenue by month by region"
+          placeholder={staged.length ? "Ask about your uploaded data, alone or with the data source" : "Ask for a chart, e.g. revenue by month by region"}
           aria-label="Question"
           onChange={(event) => {
             setValue(event.target.value)
@@ -353,12 +421,12 @@ function Composer({ onSend, busy }) {
           onKeyDown={onKeyDown}
           autoFocus
         />
-        <button type="button" className="send" onClick={submit} disabled={!value.trim() || busy} aria-label="Send">
+        <button type="button" className="send" onClick={submit} disabled={(!value.trim() && !staged.length) || busy} aria-label="Send">
           <Icon name="send" />
         </button>
       </div>
       <p className="keys">
-        <kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line
+        <kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line · attach or paste a CSV to query it with your data
       </p>
     </div>
   )
@@ -367,7 +435,12 @@ function Composer({ onSend, busy }) {
 function Turn({ turn, sourceId, active, onOpen, onResult }) {
   return (
     <section className="turn" aria-label="Question and answer">
-      <p className="question">{turn.question}</p>
+      <p className="question">{(turn.status === "done" && turn.result?.question) || turn.question}</p>
+      {turn.status === "done" && turn.result?.uploads?.length ? (
+        <p className="used-uploads">
+          Used uploaded data: {turn.result.uploads.map((item) => `${item.table} (${item.row_count.toLocaleString()} rows)`).join(", ")}
+        </p>
+      ) : null}
       <div className="reply">
         {turn.status === "pending" ? (
           <div className="thinking" role="status" aria-label="Working on it">

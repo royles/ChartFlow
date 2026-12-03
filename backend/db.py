@@ -28,6 +28,7 @@ _JSON_COLUMNS = {
     "review",
     "followups",
     "starters",
+    "data",
 }
 
 
@@ -88,6 +89,20 @@ def _init(conn: sqlite3.Connection) -> None:
             updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS conversations_source ON conversations(source_id, updated_at);
+        CREATE TABLE IF NOT EXISTS uploads (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL DEFAULT '',
+            conversation_id TEXT,
+            table_name TEXT NOT NULL,
+            label TEXT NOT NULL,
+            columns TEXT NOT NULL,
+            data TEXT NOT NULL,
+            row_count INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            used_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS uploads_chat ON uploads(conversation_id);
+        CREATE INDEX IF NOT EXISTS uploads_user ON uploads(username, used_at);
         CREATE TABLE IF NOT EXISTS interactions (
             id TEXT PRIMARY KEY,
             created_at TEXT NOT NULL,
