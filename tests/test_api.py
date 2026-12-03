@@ -151,6 +151,55 @@ class ApiTests(unittest.TestCase):
         chat = self.http.get(f"/api/conversations/{out['conversation_id']}").json()
         self.assertEqual(len(chat["turns"]), 1)
 
+    def wait_for_review(self, interaction_id):
+        for _ in range(50):
+            item = self.http.get(f"/api/interactions/{interaction_id}").json()
+            if item["review"]["status"] != "pending":
+                return item
+            time.sleep(0.1)
+        return item
+
+    def suggest(self, kind):
+        fake_openai.judge_reply = {**fake_openai.JUDGE, "chart": {**fake_openai.JUDGE["chart"], "appropriate_type": False, "suggested_type": kind}}
+
+    def test_the_chart_changes_when_the_judge_suggests_a_better_one(self):
+        self.set_llm(True, judge="same")
+        self.suggest("area")
+        try:
+            out = self.http.post(self.url("/ask"), json={"question": "explore revenue by month", "source": "ui"}).json()
+            self.assertEqual(out["chart"]["type"], "line")
+            item = self.wait_for_review(out["interaction_id"])
+        finally:
+            fake_openai.judge_reply = {}
+        self.assertEqual(item["review"]["chart_changed"], {"from": "line", "to": "area"})
+        self.assertEqual(item["chart"]["type"], "area")
+        self.assertEqual(item["chart_type"], "area")
+        self.assertTrue(any("reviewer" in note for note in item["chart"]["notes"]))
+        saved = self.http.get(f"/api/conversations/{out['conversation_id']}").json()["turns"][0]
+        self.assertEqual(saved["chart"]["type"], "area")
+
+    def test_a_chart_the_person_named_is_kept(self):
+        self.set_llm(True, judge="same")
+        self.suggest("area")
+        try:
+            out = self.http.post(self.url("/ask"), json={"question": "explore revenue by month as a line chart", "source": "ui"}).json()
+            item = self.wait_for_review(out["interaction_id"])
+        finally:
+            fake_openai.judge_reply = {}
+        self.assertNotIn("chart_changed", item["review"])
+        self.assertEqual(item["chart"]["type"], "line")
+
+    def test_a_suggestion_that_does_not_fit_is_ignored(self):
+        self.set_llm(True, judge="same")
+        self.suggest("heatmap")
+        try:
+            out = self.http.post(self.url("/ask"), json={"question": "explore revenue by month", "source": "ui"}).json()
+            item = self.wait_for_review(out["interaction_id"])
+        finally:
+            fake_openai.judge_reply = {}
+        self.assertNotIn("chart_changed", item["review"])
+        self.assertEqual(item["chart"]["type"], "line")
+
     def test_ask_retries_after_a_failed_query(self):
         self.set_llm(True)
         out = self.http.post(self.url("/ask"), json={"question": "broken revenue by month"}).json()

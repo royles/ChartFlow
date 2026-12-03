@@ -22,7 +22,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from backend import audit, catalog, dialects, model_settings, models, planner
+from backend import audit, catalog, charts, dialects, model_settings, models, planner
 from backend.charts import PALETTE
 from backend.errors import BadRequest
 
@@ -57,7 +57,7 @@ Review three things and reply with ONE JSON object and nothing else:
 }}
 
 SQL: does it answer exactly what was asked (right measure, grouping, filters, time range, join keys, no double counting)? Is it valid {dialect_label} that respects the tables and columns above? Does it return only what the chart needs? Score 5 only if you find nothing wrong.
-Chart: is this the right kind of chart for this data shape and this question? Is it meaningful and honest (zero baseline for bars, not too many categories or series, sensible order, readable labels)? Could a colour-blind reader or a screen reader user get the same message from the title, the labels and the description?
+Chart: set suggested_type only when a different type from {chart_type} would clearly show this data and question better, otherwise null. Is this the right kind of chart for this data shape and this question? Is it meaningful and honest (zero baseline for bars, not too many categories or series, sensible order, readable labels)? Could a colour-blind reader or a screen reader user get the same message from the title, the labels and the description?
 Narrative: is every number and claim in the written answer supported by the result shown? Mark unsupported if any is not.
 Keep each issue under 25 words. Use an empty list when there are none."""
 
@@ -98,8 +98,32 @@ def review_now(interaction_id: str) -> dict:
         review["status"] = "failed"
         review["error"] = model_settings.redact(str(exc), cfg)[:400]
     review["reviewed_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    better = _better_chart(row, review) if review["status"] == "done" else None
+    if better:
+        audit.update_chart(interaction_id, better[0], better[1])
+        return better[1]
     audit.update_review(interaction_id, review)
     return review
+
+
+_CHART_FIELDS = ("type", "reason", "notes", "alternatives", "fields", "title", "description", "profile", "spec")
+
+
+def _better_chart(row: dict, review: dict) -> tuple[dict, dict] | None:
+    """Draw the answer again as the type the reviewer suggested, when that type fits the data and the person did not name one."""
+    current = row.get("chart") or {}
+    part = (review.get("llm") or {}).get("chart") or {}
+    wanted = charts.normalize_type(part.get("suggested_type"))
+    if not wanted or wanted in ("auto", current.get("type")) or not row.get("result_columns"):
+        return None
+    if charts.named_type(row["question"]) or re.search(r"\b(table|kpi|histogram)\b", row["question"], re.I):
+        return None
+    plan = charts.plan_chart(row["result_columns"], row.get("result_rows") or [], row["question"], {"type": wanted, "title": current.get("title")})
+    if plan["type"] != wanted:
+        return None
+    plan["notes"] = [*plan["notes"], f"Changed from a {charts.pretty(current.get('type') or 'chart').lower()} chart: the reviewer found a {charts.pretty(wanted).lower()} chart shows this data better."]
+    review = {**review, "chart_changed": {"from": current.get("type"), "to": wanted}, "checks": accessibility_checks(plan)}
+    return {key: plan[key] for key in _CHART_FIELDS}, review
 
 
 def _model_review(cfg: dict, row: dict) -> dict:

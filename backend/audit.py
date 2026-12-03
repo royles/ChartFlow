@@ -94,6 +94,11 @@ def update_review(interaction_id: str, review: dict) -> None:
     db.update("interactions", interaction_id, {"review": review})
 
 
+def update_chart(interaction_id: str, chart: dict, review: dict) -> None:
+    """Replace an answer's chart, for when the reviewer found a better one."""
+    db.update("interactions", interaction_id, {"chart": chart, "chart_type": chart.get("type"), "review": review})
+
+
 def rate(interaction_id: str, rating: str, reason: str = "", comment: str = "") -> dict:
     rating = str(rating or "").strip().lower()
     if rating not in RATINGS:

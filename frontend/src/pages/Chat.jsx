@@ -539,7 +539,10 @@ function useReviewPolling(id, review, onResult) {
       try {
         const next = await api.getInteraction(id)
         if (!active) return
-        if (next.review && next.review.status !== "pending") return onResult({ review: next.review })
+        if (next.review && next.review.status !== "pending") {
+          // A reviewer that found a better chart has already replaced it on the server.
+          return onResult(next.review.chart_changed ? { review: next.review, chart: next.chart, chart_type: next.chart_type } : { review: next.review })
+        }
       } catch {
         // keep trying
       }
