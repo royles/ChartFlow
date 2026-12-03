@@ -1,8 +1,8 @@
 # ChartFlow
 
-Ask for a chart in plain English. ChartFlow finds the right data in your warehouse, writes the SQL, and draws the chart that fits the shape of the result. It has the same layout as its sibling project [DocFlow](https://github.com/royles/RAGFramework): a left sidebar, a central chat, and the admin pages at the bottom left (Quality, Models, Advanced, Agents).
+Ask for a chart in plain English. ChartFlow finds the right data in your warehouse, writes the SQL, and draws the chart that fits the shape of the result. The layout is a left sidebar, a central chat, and the admin pages at the bottom left (Quality, Models, Advanced, Agents).
 
-ChartFlow and DocFlow share one architecture: a FastAPI service that serves a React UI, a REST API for automation and an MCP endpoint for agents, deployed as a Cloudera AI application. DocFlow answers questions from documents; ChartFlow answers them with charts from a data warehouse.
+ChartFlow is a FastAPI service that serves a React UI, a REST API for automation and an MCP endpoint for agents, deployed as a Cloudera AI application. It answers questions with charts from a data warehouse.
 
 One FastAPI service serves the React UI, the REST API and an MCP endpoint. They all call the same functions in `backend/service.py`.
 
@@ -76,7 +76,7 @@ Settings that can be set on the Advanced page or as environment variables: `CHAR
 
 ## Security
 
-ChartFlow signs in every caller itself, so it works the same on Cloudera AI and elsewhere, with no identity provider to run. The code is in `backend/security/`, which is the same in DocFlow apart from `config.py`.
+ChartFlow signs in every caller itself, so it works the same on Cloudera AI and elsewhere, with no identity provider to run. The code is in `backend/security/`.
 
 | Surface | Who | How they sign in |
 | --- | --- | --- |
