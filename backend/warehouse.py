@@ -25,7 +25,7 @@ import re
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import URL, Engine
 
-from backend import dialects, security
+from backend import dialects, probe, security
 from backend.datashape import column_dtype, jsonable
 from backend.errors import BadRequest
 from backend.settings import data_dir
@@ -434,7 +434,14 @@ def test(kind: str, config: dict, secrets: dict, app_credentials: bool = True) -
     except FutureTimeout:
         return {"ok": False, "latency_ms": 30000, "detail": "No answer within 30 seconds. Check the host, port and network access."}
     except Exception as exc:
-        return {"ok": False, "latency_ms": int((time.monotonic() - started) * 1000), "detail": _redact(_clean_error(exc), secrets)}
+        detail = _clean_error(exc)
+        if kind == "impala" and not config.get("data_connection") and probe.looks_like_hangup(detail):
+            try:
+                found = probe.diagnose(config, config.get("username") or "", secrets.get("password") or "")
+            except Exception:
+                found = ""
+            detail = f"{found} (The driver said: {detail})" if found else detail
+        return {"ok": False, "latency_ms": int((time.monotonic() - started) * 1000), "detail": _redact(detail, secrets)}
     finally:
         if engine is not None:
             engine.dispose()
