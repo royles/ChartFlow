@@ -30,7 +30,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from backend import security
 from backend.errors import BadRequest
 from backend.security import store
-from backend.security.config import APP
+from backend.security.config import APP, CONSENT_NOTE
 from backend.security.middleware import base_url, headers_of
 from backend.security.routes import check_credentials, client_address
 
@@ -217,7 +217,7 @@ def _form(client: dict, redirect_uri: str, audience: str, params: dict, error: s
     warning = f"<p class='error' role='alert'>{html.escape(error)}</p>" if error else ""
     body = f"""<h1>Sign in to {html.escape(APP)}</h1>
 <p><strong>{html.escape(client['name'])}</strong> wants to use the {APP} {surface} as you.
-It will see what you can see, and data sources set to do-as will run its queries as you.</p>
+{CONSENT_NOTE}</p>
 <p class="muted">It will return to <code>{html.escape(urlparse(redirect_uri).scheme + '://' + (urlparse(redirect_uri).netloc or urlparse(redirect_uri).path))}</code>.
 Only continue if you started this from that application.</p>
 {warning}

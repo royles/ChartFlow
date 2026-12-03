@@ -7,8 +7,8 @@
 
 Each user has roles: `ux`, `api` and `mcp` say which surfaces they may use, and
 `admin` allows the settings pages and user management. Every request runs with a
-`Principal`, which the rest of the app reads with `current()`, for example to run
-warehouse queries as the signed-in user (do-as).
+`Principal`, which the rest of the app reads with `current()`, for example to record
+who asked or to run database queries as the signed-in user (do-as).
 
 Set `<PREFIX>_AUTH=off` to turn it all off, for local development only.
 """

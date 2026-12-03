@@ -9,6 +9,9 @@ APP = "ChartFlow"
 PREFIX = "CHARTFLOW"
 TOKEN_PREFIX = "cf"
 
+# Shown on the OAuth consent page, after "wants to use ... as you."
+CONSENT_NOTE = "It will see what you can see, and data sources set to do-as will run its queries as you."
+
 # Requests that need the admin role, as (methods, path pattern). Everything else
 # under /api needs only a signed-in user with the role for the surface used.
 _WRITE = {"POST", "PUT", "PATCH", "DELETE"}
