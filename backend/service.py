@@ -18,6 +18,9 @@ from backend.settings import max_rows, query_timeout
 
 log = logging.getLogger("chartflow")
 
+_NAMED_CHART = re.compile(
+    r"\b(bar|column|line|area|pie|donut|doughnut|scatter|heat ?map|histogram|table|kpi|stacked|grouped)\b", re.I
+)
 SHOWN_TABLES = 8  # tables put in the prompt in full when the catalog is large
 SMALL_CATALOG = 12  # at or below this many tables, all of them go in the prompt
 
@@ -417,6 +420,8 @@ def ask(ref: str, question: str, source_kind: str = "api", conversation_id: str 
         raise
     out = agent["result"]
     hint = dict(agent["chart"])
+    if not _NAMED_CHART.search(question):
+        hint.pop("type", None)  # the first chart follows best practice for the data unless the person named a type
     plan = charts.plan_chart(out["columns"], out["rows"], question, hint)
     narrative = ""
     steps = list(agent["steps"])

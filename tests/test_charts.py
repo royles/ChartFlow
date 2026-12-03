@@ -45,6 +45,25 @@ class ChartChoiceTests(unittest.TestCase):
         plan = self.plan(cols(("region", "string"), ("category", "string"), ("revenue", "float")), rows)
         self.assertIn(plan["type"], ("grouped_bar", "stacked_bar", "heatmap"))
 
+    def test_two_categories_default_to_side_by_side_bars(self):
+        rows = [[r, c, 1.0 + i] for i, (r, c) in enumerate((r, c) for r in ("N", "S") for c in ("a", "b", "c"))]
+        columns = cols(("region", "string"), ("category", "string"), ("revenue", "float"))
+        self.assertEqual(self.plan(columns, rows)["type"], "grouped_bar")
+        self.assertEqual(self.plan(columns, rows, "revenue share by region and category")["type"], "stacked_bar")
+        self.assertEqual(self.plan(cols(("region", "string"), ("category", "string"), ("avg_price", "float")), rows, "share of price")["type"], "grouped_bar")
+
+    def test_a_trend_question_gets_a_line_even_with_few_periods(self):
+        rows = [[m, float(i)] for i, m in enumerate(MONTHS[:4])]
+        columns = cols(("month", "date"), ("revenue", "float"))
+        self.assertEqual(self.plan(columns, rows)["type"], "bar")
+        self.assertEqual(self.plan(columns, rows, "revenue trend")["type"], "line")
+
+    def test_donuts_are_kept_to_five_slices(self):
+        columns = cols(("channel", "string"), ("revenue", "float"))
+        five = [[str(i), 5.0 - i] for i in range(5)]
+        self.assertEqual(self.plan(columns, five, "share of revenue")["type"], "donut")
+        self.assertEqual(self.plan(columns, five + [["x", 0.5]], "share of revenue")["type"], "bar")
+
     def test_two_measures_over_many_rows_are_a_scatter(self):
         rows = [[float(i), float(i * 2 + (i % 3))] for i in range(60)]
         self.assertEqual(self.plan(cols(("discount", "float"), ("quantity", "float")), rows)["type"], "scatter")

@@ -34,6 +34,8 @@ CHART_TYPES = (
     "kpi", "bar", "grouped_bar", "stacked_bar", "line", "area", "scatter", "donut", "heatmap", "histogram", "table",
 )
 _PART_TO_WHOLE = re.compile(r"\b(share|proportion|percentage|percent|breakdown|split|composition|mix|make up|part of)\b", re.I)
+_TREND = re.compile(r"\b(trend|trends|over time|growth|trajectory|progress|evolution|history|change[sd]?)\b", re.I)
+_NOT_ADDITIVE = re.compile(r"(avg|average|mean|median|rate|ratio|pct|percent|price|score|margin|per_|_per)", re.I)
 _COMPARE = re.compile(r"\b(compare|versus|vs\.?|against|side by side)\b", re.I)
 _PERCENT_NAME = re.compile(r"(pct|percent|percentage|share|rate|ratio)", re.I)
 _ALIASES = {
@@ -142,12 +144,12 @@ def _recommend(prof: list[dict], rows: list[list], question: str) -> dict:
         series = next((c for c in cats if 1 < c["distinct"] <= 40), None)
         points = axis["distinct"]
         if len(measures) == 1 and series:
-            kind = "grouped_bar" if points <= 4 else "line"
+            kind = "grouped_bar" if points <= 4 and not _TREND.search(question or "") else "line"
             return {"type": kind, "x": axis["name"], "y": [measures[0]["name"]], "color": series["name"],
                     "reason": f"A measure over time, split by {series['name']}.",
                     "alternatives": ["line", "area", "grouped_bar", "stacked_bar", "table"]}
         if len(measures) == 1:
-            kind = "bar" if points <= 6 else "line"
+            kind = "bar" if points <= 6 and not _TREND.search(question or "") else "line"
             reason = "A measure over time" + (": few periods, so bars." if kind == "bar" else ": a line shows the trend.")
             return {"type": kind, "x": axis["name"], "y": [measures[0]["name"]], "color": None, "reason": reason,
                     "alternatives": ["line", "area", "bar", "table"]}
@@ -176,7 +178,7 @@ def _recommend(prof: list[dict], rows: list[list], question: str) -> dict:
             return {**table_only, "reason": f"{category['distinct']} distinct categories is too many to read as a chart."}
         if len(measures) == 1:
             positive = all((v or 0) >= 0 for v in (row[_index(prof, measures[0]['name'])] for row in rows))
-            donut_ok = 2 <= category["distinct"] <= 6 and positive
+            donut_ok = 2 <= category["distinct"] <= 5 and positive
             alternatives = ["bar"] + (["donut"] if donut_ok else []) + ["table"]
             if donut_ok and _PART_TO_WHOLE.search(question or ""):
                 return {"type": "donut", "x": category["name"], "y": [measures[0]["name"]], "color": None,
@@ -196,10 +198,14 @@ def _recommend(prof: list[dict], rows: list[list], question: str) -> dict:
         first, second = sorted(cats, key=lambda c: c["distinct"], reverse=True)
         measure = measures[0]["name"]
         if second["distinct"] <= 6:
-            kind = "grouped_bar" if _COMPARE.search(question or "") else "stacked_bar"
+            # Bars side by side share one baseline, so they are the easiest to compare. Stacking only suits parts of a
+            # whole, and only for totals and counts that can be added.
+            stack = bool(_PART_TO_WHOLE.search(question or "")) and not _COMPARE.search(question or "") and not _NOT_ADDITIVE.search(measure)
+            kind = "stacked_bar" if stack else "grouped_bar"
+            why = "stacked, because the question asks for parts of a whole" if stack else "side by side so they compare on one baseline"
             return {"type": kind, "x": first["name"], "y": [measure], "color": second["name"],
-                    "reason": f"{measure} by {first['name']}, split by {second['name']}.",
-                    "alternatives": ["stacked_bar", "grouped_bar", "heatmap", "table"]}
+                    "reason": f"{measure} by {first['name']}, split by {second['name']}: {why}.",
+                    "alternatives": ["grouped_bar", "stacked_bar", "heatmap", "table"]}
         return {"type": "heatmap", "x": first["name"], "y": [measure], "color": second["name"],
                 "reason": "Two categories with many values each: a grid shaded by the measure.",
                 "alternatives": ["heatmap", "table"]}
