@@ -15,7 +15,7 @@ import re
 
 _ISO = re.compile(r"^\d{4}-\d{2}(-\d{2})?([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$")
 _TIME_PART = re.compile(
-    r"^(year|yr|month|mth|mon|quarter|qtr|week|wk|day|hour|fiscal_year|fiscal_quarter|fy|"
+    r"^(year|yr|month|mth|mon|quarter|qtr|week|wk|day|hour|weekday|dow|day_of_week|fiscal_year|fiscal_quarter|fy|"
     r"\w+_(year|month|quarter|week|day|hour))$",
     re.IGNORECASE,
 )

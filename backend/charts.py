@@ -143,11 +143,16 @@ def _recommend(prof: list[dict], rows: list[list], question: str) -> dict:
             return {**table_only, "reason": "A time column but no numeric column to plot over it."}
         series = next((c for c in cats if 1 < c["distinct"] <= 40), None)
         points = axis["distinct"]
+        if len(measures) == 1 and len(times) > 1:
+            wide, tall = sorted(times[:2], key=lambda c: c["distinct"], reverse=True)
+            return {"type": "heatmap", "x": wide["name"], "y": [measures[0]["name"]], "color": tall["name"],
+                    "reason": f"A measure across two time parts ({wide['name']} and {tall['name']}): a grid shows the pattern.",
+                    "alternatives": ["heatmap", "table"]}
         if len(measures) == 1 and series:
             kind = "grouped_bar" if points <= 4 and not _TREND.search(question or "") else "line"
             return {"type": kind, "x": axis["name"], "y": [measures[0]["name"]], "color": series["name"],
                     "reason": f"A measure over time, split by {series['name']}.",
-                    "alternatives": ["line", "area", "grouped_bar", "stacked_bar", "table"]}
+                    "alternatives": ["line", "area", "grouped_bar", "stacked_bar", "heatmap", "table"]}
         if len(measures) == 1:
             kind = "bar" if points <= 6 and not _TREND.search(question or "") else "line"
             reason = "A measure over time" + (": few periods, so bars." if kind == "bar" else ": a line shows the trend.")
@@ -292,7 +297,7 @@ def _limit_rows(shape: dict, rows: list[list], names: list[str]) -> tuple[list[l
             totals[row[index[category]]] = totals.get(row[index[category]], 0) + (
                 _number(row[index[measure]]) if measure and not shape.get("fold") else 1
             )
-        limit = MAX_CATEGORIES if kind != "donut" else 6
+        limit = {"donut": 6, "heatmap": 40}.get(kind, MAX_CATEGORIES)
         if len(totals) > limit:
             keep = {key for key, _ in sorted(totals.items(), key=lambda pair: pair[1], reverse=True)[:limit]}
             out = [row for row in out if row[index[category]] in keep]
@@ -457,8 +462,8 @@ def _build_spec(shape, prof, rows, names, keys, title, description) -> dict:
                 {
                     "mark": {"type": "text", "fontSize": 11},
                     "encoding": {
-                        "x": {"field": keys[x], "type": "nominal", "sort": None},
-                        "y": {"field": keys[color], "type": "nominal", "sort": None},
+                        "x": {"field": keys[x], "type": "nominal", "title": axis_title(x), "sort": None},
+                        "y": {"field": keys[color], "type": "nominal", "title": axis_title(color), "sort": None},
                         "text": {"field": keys[measure], "type": "quantitative", "format": _number_format(by_name[measure])},
                         "color": {"condition": {"test": f"datum['{keys[measure]}'] > {_midpoint(by_name[measure])}", "value": "white"}, "value": "black"},
                     },

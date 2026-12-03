@@ -156,7 +156,7 @@ def run(
         transcript.append(f"Step {number} action: {json.dumps(action, ensure_ascii=False)[:1500]}")
 
         if kind == "describe":
-            names = [str(name) for name in (action.get("tables") or [])][:6]
+            names = [str(name) for name in _as_list(action.get("tables"))][:6]
             found = describe(names)
             steps.append({"type": "describe", "tables": names, "found": len(found)})
             transcript.append("Observation:\n" + (catalog.schema_text(found) if found else "None of those tables exist. Use the names listed."))
@@ -185,7 +185,7 @@ def run(
                 last_error = str(exc)
                 continue
             chart = action.get("chart") if isinstance(action.get("chart"), dict) else {}
-            assumptions = [str(item) for item in (action.get("assumptions") or []) if str(item).strip()][:5]
+            assumptions = [str(item) for item in _as_list(action.get("assumptions")) if str(item).strip()][:5]
             steps.append({"type": "final", "sql": sql, "rows": len(result["rows"]), "assumptions": assumptions})
             return {"sql": sql, "chart": chart, "assumptions": assumptions, "steps": steps, "result": result}
 
@@ -220,6 +220,13 @@ def interpret(cfg: dict, question: str, sql: str, result: dict, chart: dict, ass
     if not narrative:
         raise BadRequest("The model returned no explanation.")
     return {"narrative": narrative, "title": title}
+
+
+def _as_list(value) -> list:
+    """Models sometimes send one item, or a number, where a list belongs."""
+    if value is None or value == "":
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
 
 
 def _history_text(history: list[dict]) -> str:

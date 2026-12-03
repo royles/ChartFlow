@@ -131,6 +131,8 @@ def _check_real_data(tree: exp.Expression, used: list[tuple[str, str]], allowed:
     known = {name for names in columns.values() for name in names}
 
     for select in tree.find_all(exp.Select):
+        if _only_filters(select):
+            continue
         for projection in select.expressions:
             inner = projection.this if isinstance(projection, exp.Alias) else projection
             if isinstance(inner, exp.Literal) or isinstance(inner, exp.Boolean):
@@ -144,6 +146,16 @@ def _check_real_data(tree: exp.Expression, used: list[tuple[str, str]], allowed:
                     )
 
     _check_joins(tree, columns, used)
+
+
+def _only_filters(select: exp.Select) -> bool:
+    """A subquery in WHERE, HAVING, ON, EXISTS or IN only filters rows; its output is never returned."""
+    node = select.parent
+    while node is not None:
+        if isinstance(node, (exp.Exists, exp.In, exp.Where, exp.Having, exp.Join)):
+            return True
+        node = node.parent
+    return False
 
 
 def _check_joins(tree: exp.Expression, columns: dict, used: list[tuple[str, str]]) -> None:

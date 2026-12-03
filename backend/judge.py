@@ -242,8 +242,14 @@ def _encodings(node):
             yield from _encodings(child)
 
 
+def _mark_type(node: dict) -> str:
+    """A mark may be written as a name ("rect") or as an object ({"type": "rect", ...})."""
+    mark = node.get("mark")
+    return mark.get("type", "") if isinstance(mark, dict) else str(mark or "")
+
+
 def _labelled(spec: dict) -> bool:
-    return any(isinstance(layer, dict) and (layer.get("mark") or {}).get("type") == "text" for layer in spec.get("layer", []))
+    return any(isinstance(layer, dict) and _mark_type(layer) == "text" for layer in spec.get("layer", []))
 
 
 def _series_count(plan: dict) -> int:

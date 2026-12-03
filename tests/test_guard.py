@@ -93,6 +93,9 @@ class RealDataTests(unittest.TestCase):
     def test_aggregates_and_labels_derived_from_data_pass(self):
         self.run_check("SELECT CASE WHEN price > 10 THEN 'high' ELSE 'low' END AS band, COUNT(*) AS cars FROM cars GROUP BY 1")
 
+    def test_filter_subqueries_may_select_constants(self):
+        self.run_check("SELECT vin FROM cars c WHERE EXISTS (SELECT 1 FROM owners o WHERE o.id = c.owner_id)")
+
     def test_a_column_renamed_as_another_column_is_refused(self):
         with self.assertRaisesRegex(BadRequest, "different column"):
             self.run_check("SELECT o.email AS vin FROM owners o")

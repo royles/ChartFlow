@@ -64,6 +64,19 @@ class ChartChoiceTests(unittest.TestCase):
         self.assertEqual(self.plan(columns, five, "share of revenue")["type"], "donut")
         self.assertEqual(self.plan(columns, five + [["x", 0.5]], "share of revenue")["type"], "bar")
 
+    def test_a_heatmap_can_be_asked_for_and_passes_the_checks(self):
+        regions = [[r, c, 1.0 + i] for i, (r, c) in enumerate((r, c) for r in ("N", "S") for c in ("a", "b", "c"))]
+        self.assertEqual(self.plan(cols(("region", "string"), ("channel", "string"), ("revenue", "float")), regions, "heatmap", {"type": "heatmap"})["type"], "heatmap")
+        monthly = [[m, r, float(i)] for i, m in enumerate(MONTHS) for r in ("N", "S", "E")]
+        self.assertEqual(self.plan(cols(("month", "date"), ("region", "string"), ("revenue", "float")), monthly, "heatmap", {"type": "heatmap"})["type"], "heatmap")
+
+    def test_two_time_parts_are_a_heatmap_with_every_value(self):
+        rows = [[d, h, float(d * h)] for d in range(7) for h in range(24)]
+        plan = self.plan(cols(("weekday", "integer"), ("hour", "integer"), ("orders", "float")), rows)
+        self.assertEqual(plan["type"], "heatmap")
+        self.assertEqual(plan["rows_drawn"], len(rows))
+        charts.render_png(plan["spec"])
+
     def test_two_measures_over_many_rows_are_a_scatter(self):
         rows = [[float(i), float(i * 2 + (i % 3))] for i in range(60)]
         self.assertEqual(self.plan(cols(("discount", "float"), ("quantity", "float")), rows)["type"], "scatter")
