@@ -21,7 +21,7 @@ question ──► find tables ──► LLM plans SQL (Trino / Impala) ──�
 - **Chart builder (no LLM).** Pick a table, a measure and a grouping; the SQL is written in the source's dialect and can be edited.
 - **Ask.** With an LLM set, a short agent loop reads the schema, tries exploratory queries, writes the final SQL, and explains the chart. A failed query is fed back so the model can fix it. Without an LLM it points to the likely tables.
 - **Chart choice follows the data.** One number is a single value; time with a measure is a line; categories are bars (horizontal when labels are long); two categories are grouped, stacked or a heatmap; two measures are a scatter; one measure is a histogram; text is a table. The chat offers the other types that fit. Long category lists are trimmed with a note.
-- **Accessible by default.** Okabe-Ito colours, line dashes and point shapes in addition to colour, direct bar labels, axis titles, zero baselines for bars, a text description and a data table under every chart. PNG and SVG downloads.
+- **Accessible by default.** Colour-blind-safe Okabe-Ito colours darkened to 3:1 contrast on white (with a lighter set on dark pages, and a test that enforces both), line dashes and point shapes in addition to colour, direct bar labels, axis titles, zero baselines for bars, a text description and a data table under every chart. PNG and SVG downloads.
 - **Judge.** The judge model scores the SQL against the question and the chart for suitability, honesty and readability, and checks that the written answer is supported by the data. It can suggest a better query. Deterministic accessibility checks run on every chart without a model.
 - **Quality.** Every answer is audited with its SQL, models, ratings and scores. Export JSONL or CSV.
 
@@ -42,7 +42,7 @@ Endpoint: `/mcp` (Streamable HTTP) on the application URL. An external LLM does 
 | `find_data` | Tables and columns that match a question |
 | `explore_table` | Rows of a table, or the values and range of a column |
 | `run_query` | Run one read-only SELECT, with the recommended chart |
-| `render_chart` | Run SQL and return the fitted chart as a PNG, a Vega-Lite spec and accessibility checks |
+| `render_chart` | Run SQL and return the fitted chart as a PNG, a Vega-Lite spec and accessibility checks. The reply tells the agent to show the image inline |
 | `ask_for_chart` | The built-in LLM does it all (needs an LLM) |
 | `review_chart` | Ask the judge model to review an answer |
 | `rate_chart` | Record thumbs up or down |

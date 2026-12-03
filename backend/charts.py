@@ -19,9 +19,14 @@ import re
 from backend.datashape import profile, safe_keys
 
 MAX_CATEGORIES = 20  # categories on one axis before the rest are dropped
-MAX_SERIES = 8  # colours in one chart before the rest are dropped
+MAX_SERIES = 7  # colours in one chart before the rest are dropped
 LABEL_LIMIT = 14  # bars labelled directly up to this many
-PALETTE = ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442", "#000000"]
+# Colours are Okabe-Ito hues, darkened where needed so each mark reaches 3:1 against white (WCAG 1.4.11). Blue and
+# vermillion lead because they are complementary and stay far apart for every kind of colour blindness. Colours 5 to 7 differ
+# mainly in lightness, so past four series the dashes, shapes and labels carry the meaning.
+PALETTE = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#4B0082", "#767676", "#000000"]
+# The same series on a dark page (at least 4.5:1 against #18181B). The browser swaps one palette for the other.
+DARK_PALETTE = ["#4FA8E0", "#F0A030", "#35C49A", "#E59BC6", "#B8A2FF", "#9CA3AF", "#FFFFFF"]
 SHAPES = ["circle", "square", "triangle-up", "diamond", "cross", "triangle-down", "stroke", "wedge"]
 DASHES = [[1, 0], [6, 3], [2, 2], [8, 2, 2, 2], [4, 4], [1, 3], [10, 3], [3, 1]]
 
@@ -383,7 +388,7 @@ def _build_spec(shape, prof, rows, names, keys, title, description) -> dict:
         "$schema": "https://vega.github.io/schema/vega-lite/v6.json",
         "title": {"text": title, "anchor": "start", "fontSize": 16},
         "description": description,
-        "usermeta": {"embedOptions": {"actions": False}},
+        "usermeta": {"embedOptions": {"actions": False}, "palette": PALETTE, "darkPalette": DARK_PALETTE},
         "data": {"values": data},
         "width": "container",
         "height": 340,

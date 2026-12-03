@@ -40,6 +40,10 @@ def _chart_reply(chart: dict, row_count: int) -> tuple[dict, bytes | None]:
             spec["data"] = {"values": values[:20], "note": f"{len(values)} rows in total; the first 20 are shown. Use the rows from run_query."}
     summary = {key: chart.get(key) for key in ("type", "title", "reason", "notes", "alternatives", "fields", "description")}
     summary["vega_lite_spec"] = spec
+    summary["display"] = (
+        "The chart is attached as a PNG image: show it to the user in your reply, and give the numbers as a short table only as "
+        "well, never instead. For an interactive chart, draw vega_lite_spec in a canvas or any Vega-Lite renderer."
+    )
     return summary, png
 
 

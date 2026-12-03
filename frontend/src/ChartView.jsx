@@ -17,6 +17,15 @@ function theme(isDark) {
   }
 }
 
+// The server draws for a white page. On a dark page, swap each series colour for its dark-page partner.
+function recolor(spec, isDark) {
+  const light = spec?.usermeta?.palette
+  const night = spec?.usermeta?.darkPalette
+  if (!isDark || !light || !night) return spec
+  const pairs = new Map(light.map((hex, i) => [hex.toLowerCase(), night[i]]))
+  return JSON.parse(JSON.stringify(spec).replace(/#[0-9a-fA-F]{6}\b/g, (hex) => pairs.get(hex.toLowerCase()) || hex))
+}
+
 // Draws a Vega-Lite spec. Vega is loaded on first use so the rest of the app stays small.
 export default function ChartView({ spec, label }) {
   const host = useRef(null)
@@ -38,7 +47,7 @@ export default function ChartView({ spec, label }) {
     import("vega-embed")
       .then(({ default: embed }) => {
         if (cancelled || !host.current) return null
-        return embed(host.current, spec, {
+        return embed(host.current, recolor(spec, scheme), {
           actions: false,
           renderer: "svg",
           config: theme(scheme),

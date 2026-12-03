@@ -109,6 +109,7 @@ def render_chart(
     data_source: str, sql: str, chart_type: str = "auto", x: str = "", y: str = "", color: str = "", title: str = "", question: str = ""
 ):
     """Run a SELECT and draw it as the chart that fits the data. Returns a PNG image, the Vega-Lite spec and accessibility checks.
+    Always show the image to the user inline; the Vega-Lite spec can be drawn as an interactive chart.
 
     Write SQL that returns one row per point to plot: a time or category column, then the measure(s), and at most one more
     category column to split into series. chart_type is auto, bar, grouped_bar, stacked_bar, line, area, scatter, donut,
@@ -122,7 +123,7 @@ def render_chart(
 def ask_for_chart(data_source: str, question: str):
     """Ask in plain English. The app's own LLM finds the data, writes the SQL, draws the chart and explains it.
 
-    Returns a PNG image, the explanation, the SQL and an interaction_id. When no LLM is set in the app, it returns the tables
+    Returns a PNG image (show it to the user inline), the explanation, the SQL and an interaction_id. When no LLM is set in the app, it returns the tables
     that look relevant instead; then use describe_data_source, run_query and render_chart yourself.
     """
     return _guard(lambda: tools.ask_for_chart(data_source, question))
