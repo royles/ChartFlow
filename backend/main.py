@@ -9,13 +9,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse, Response
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from backend import accesslog, advanced, audit, chats, charts, judge, model_settings, model_test, progress, security, service, tools, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
 from backend.security import oauth, routes as auth_routes
-from backend.security.middleware import SecurityMiddleware
+from backend.security.middleware import PUBLIC_API, SecurityMiddleware
 from backend.settings import ROOT, audit_retention_days
 
 DIST = ROOT / "frontend" / "dist"
@@ -45,12 +47,77 @@ async def lifespan(_app: FastAPI):
         yield
 
 
-app = FastAPI(title="ChartFlow", lifespan=lifespan, redirect_slashes=False)
+API_DESCRIPTION = """REST API for ChartFlow: data sources, queries, charts, chat and settings.
+
+**Signed in to ChartFlow in this browser?** Then everything on this page works with your own session, including writes: no
+token is needed.
+
+**External clients (scripts, other services) use an API token.** Press **Authorize** and paste the token (just the token,
+without the word Bearer); a token overrides your session. Make one on the app's **Access** page (choose the `api`
+audience), or `POST /api/auth/tokens`. Tokens made for `mcp` only do not work here. From curl:
+
+    curl -H "Authorization: Bearer $TOKEN" $APP_URL/api/data-sources"""
+
+app = FastAPI(
+    title="ChartFlow",
+    description=API_DESCRIPTION,
+    lifespan=lifespan,
+    redirect_slashes=False,
+    docs_url=None,
+    swagger_ui_parameters={"persistAuthorization": True},
+)
+
+# Swagger sends the browser's session cookie by itself. For writes the app also wants the session's CSRF token, so the page
+# reads it once from /api/auth/session and adds it to every request that changes data.
+_CSRF_FOR_DOCS = """
+    window.__csrf = "";
+    fetch("api/auth/session", {credentials: "same-origin"}).then((r) => r.json()).then((s) => { window.__csrf = s.csrf || ""; }).catch(() => {});
+    const ui = SwaggerUIBundle({
+        requestInterceptor: (req) => {
+            if (window.__csrf && !/^(GET|HEAD|OPTIONS)$/i.test(req.method) && !req.headers["X-CSRF-Token"]) {
+                req.headers["X-CSRF-Token"] = window.__csrf;
+            }
+            return req;
+        },"""
+
+
+@app.get("/docs", include_in_schema=False)
+def docs() -> HTMLResponse:
+    page = get_swagger_ui_html(
+        openapi_url="openapi.json", title="ChartFlow API", swagger_ui_parameters=app.swagger_ui_parameters
+    ).body.decode()
+    return HTMLResponse(page.replace("    const ui = SwaggerUIBundle({", _CSRF_FOR_DOCS, 1))
 for route in mcp_app.routes:
     app.router.routes.insert(0, route)
 app.add_middleware(SecurityMiddleware)
 app.include_router(auth_routes.router)
 app.include_router(oauth.router)
+
+
+def _openapi() -> dict:
+    """The API's OpenAPI document, with the bearer-token scheme that makes Swagger's Authorize button appear."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = get_openapi(title=app.title, version="1.0.0", description=app.description, routes=app.routes)
+    schema.setdefault("components", {})["securitySchemes"] = {
+        "BearerToken": {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "An API token (audience `api`) from the Access page or `POST /api/auth/tokens`. Paste the token only.",
+        }
+    }
+    for path, item in schema.get("paths", {}).items():
+        if not path.startswith("/api/") or path in PUBLIC_API:
+            continue
+        for method, operation in item.items():
+            if method in ("get", "post", "put", "patch", "delete"):
+                operation["security"] = [{"BearerToken": []}]
+                operation.setdefault("responses", {}).setdefault("401", {"description": "Missing, expired or revoked token."})
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _openapi
 
 
 def _call_quietly(func) -> None:

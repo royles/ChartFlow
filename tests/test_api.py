@@ -89,6 +89,20 @@ class ApiTests(unittest.TestCase):
         again = self.http.get(f"/api/interactions/{iid}/chart", params={"type": "area"}).json()
         self.assertEqual(again["type"], "area")
 
+    def test_docs_offer_an_authorize_button_for_bearer_tokens(self):
+        schema = self.http.get("/openapi.json").json()
+        scheme = schema["components"]["securitySchemes"]["BearerToken"]
+        self.assertEqual((scheme["type"], scheme["scheme"]), ("http", "bearer"))
+        self.assertEqual(schema["paths"]["/api/data-sources"]["get"]["security"], [{"BearerToken": []}])
+        self.assertNotIn("security", schema["paths"]["/api/health"]["get"])
+        self.assertNotIn("security", schema["paths"]["/api/auth/login"]["post"])
+        self.assertIn("Authorize", schema["info"]["description"])
+        docs = self.http.get("/docs")
+        self.assertEqual(docs.status_code, 200)
+        self.assertIn("X-CSRF-Token", docs.text)
+        self.assertIn("persistAuthorization", docs.text)
+        self.assertIn("signed in", schema["info"]["description"].lower())
+
     def test_builder_writes_dialect_sql(self):
         tables = {t["table"]: t for t in self.http.get(self.url("/tables")).json()["tables"]}
         sql = self.http.post(
