@@ -1,4 +1,4 @@
-# <img src="frontend/public/favicon.svg" width="36" alt="" align="top"> ChartFlow
+# ChartFlow
 
 Ask for a chart in plain English. ChartFlow finds the right data in your warehouse, writes the SQL, and draws the chart that fits the shape of the result. The layout is a left sidebar, a central chat, and the admin pages at the bottom left (Quality, Models, Advanced, Agents).
 
