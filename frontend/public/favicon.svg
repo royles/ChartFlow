@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="ChartFlow">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f46e5"/>
+      <stop offset="1" stop-color="#c026d3"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#tile)"/>
+  <rect x="13" y="11" width="38" height="43" rx="3" fill="#fff"/>
+  <path d="M22.5 46v-7M32 46V31M41.5 46V24" fill="none" stroke="#4f46e5" stroke-width="5" stroke-linecap="round"/>
+  <path d="M19 27c4.5 0 6.5-6 13-6s8.5-5 13-5" fill="none" stroke="#c026d3" stroke-width="3.5" stroke-linecap="round"/>
+</svg>
