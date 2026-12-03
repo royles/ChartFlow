@@ -44,6 +44,7 @@ class SecuredAppTests(unittest.TestCase):
         make_user("chris-royles", ["ux", "api", "mcp"])
         make_user("viewer", ["ux"])
         make_user("robot", ["api"])
+        make_user("dana", ["ux", "mcp"])
 
     @classmethod
     def tearDownClass(cls):
@@ -103,6 +104,102 @@ class SecuredAppTests(unittest.TestCase):
         with closing(self.login("boss")) as http:
             self.assertEqual(http.get("/api/auth/users").status_code, 200)
             self.assertEqual(http.patch("/api/auth/users/boss", json={"roles": ["ux"]}).status_code, 400)
+
+    # --- ownership -------------------------------------------------------------------------
+
+    def make_source(self, http, name, visibility=None, **config):
+        body = {"name": name, "kind": "trino", "config": {"host": "trino.example.com", "catalog": "hive", "username": "svc", **config}}
+        if visibility:
+            body["visibility"] = visibility
+        reply = http.post("/api/data-sources", json=body)
+        self.assertEqual(reply.status_code, 201, reply.text)
+        return reply.json()
+
+    def test_users_see_only_their_own_and_public_data_sources(self):
+        with closing(self.login("chris-royles")) as chris, closing(self.login("viewer")) as viewer, closing(self.login("boss")) as boss:
+            mine = self.make_source(chris, "Chris warehouse")
+            self.assertEqual((mine["owner"], mine["visibility"], mine["can_edit"]), ("chris-royles", "private", True))
+            path = f"/api/data-sources/{mine['id']}"
+            self.assertNotIn(mine["id"], [s["id"] for s in viewer.get("/api/data-sources").json()["data_sources"]])
+            for reply in (
+                viewer.get(path),
+                viewer.get(f"{path}/tables"),
+                viewer.post(f"{path}/find", json={"question": "revenue"}),
+                viewer.post(f"{path}/query", json={"sql": "SELECT 1"}),
+                viewer.patch(path, json={"name": "Taken"}),
+                viewer.delete(path),
+                viewer.post(f"{path}/refresh"),
+                viewer.post("/api/data-sources/test", json={"id": mine["id"], "kind": "trino", "config": {"host": "evil.example.com", "catalog": "x", "username": "svc"}}),
+            ):
+                self.assertEqual(reply.status_code, 404, reply.text)
+            listed = {s["id"]: s for s in boss.get("/api/data-sources").json()["data_sources"]}
+            self.assertTrue(listed[mine["id"]]["can_edit"])
+            self.assertEqual(boss.patch(path, json={"description": "Checked by an admin"}).status_code, 200)
+            self.assertEqual(self.make_source(viewer, "Chris warehouse")["owner"], "viewer")
+
+    def test_public_data_sources_are_used_by_all_and_changed_by_the_owner(self):
+        with closing(self.login("chris-royles")) as chris, closing(self.login("viewer")) as viewer, closing(self.login("boss")) as boss:
+            shared = self.make_source(chris, "Chris shared warehouse")
+            path = f"/api/data-sources/{shared['id']}"
+            self.assertEqual(chris.patch(path, json={"visibility": "public"}).json()["visibility"], "public")
+            self.assertFalse(viewer.get(path).json()["can_edit"])
+            self.assertEqual(viewer.get(f"{path}/tables").status_code, 200)
+            for reply in (
+                viewer.patch(path, json={"name": "Taken"}),
+                viewer.delete(path),
+                viewer.post(f"{path}/refresh"),
+                viewer.post(f"{path}/tables/all", json={"included": False}),
+                viewer.post("/api/data-sources/test", json={"id": shared["id"], "kind": "trino", "config": {"host": "evil.example.com", "catalog": "x", "username": "svc"}}),
+            ):
+                self.assertEqual(reply.status_code, 403, reply.text)
+            sample = self.source_id(viewer)
+            self.assertEqual(viewer.patch(f"/api/data-sources/{sample}", json={"name": "Mine now"}).status_code, 403)
+            self.assertEqual(chris.patch(path, json={"owner": "viewer"}).status_code, 403)
+            self.assertEqual(boss.patch(path, json={"owner": "nobody-here"}).status_code, 400)
+            self.assertEqual(boss.patch(path, json={"owner": "viewer"}).json()["owner"], "viewer")
+            self.assertTrue(viewer.get(path).json()["can_edit"])
+            self.assertFalse(chris.get(path).json()["can_edit"])
+
+    def test_only_admin_sources_use_the_apps_own_credentials(self):
+        with closing(self.login("chris-royles")) as chris, closing(self.login("boss")) as boss:
+            body = {"name": "Via data connection", "kind": "impala", "config": {"data_connection": "cdw-impala"}}
+            self.assertEqual(chris.post("/api/data-sources", json=body).status_code, 403)
+            self.assertEqual(boss.post("/api/data-sources", json=body).status_code, 201)
+            with mock.patch.dict(os.environ, {"CDW_PASSWORD": "app-password"}):
+                theirs = self.make_source(chris, "Chris no password")
+                admins = self.make_source(boss, "Admin env password")
+                self.assertFalse(chris.get(f"/api/data-sources/{theirs['id']}").json()["password_set"])
+                self.assertTrue(boss.get(f"/api/data-sources/{admins['id']}").json()["password_set"])
+        with mock.patch.dict(os.environ, {"CDW_PASSWORD": "app-password"}):
+            config = warehouse.check_config("impala", {"host": "impala.example.com", "username": "svc"})
+            with self.assertRaises(BadRequest):
+                warehouse.build_engine("impala", config, {}, app_credentials=False)
+
+    def test_mcp_sees_the_same_data_sources_as_the_user(self):
+        with closing(self.login("chris-royles")) as chris:
+            private = self.make_source(chris, "Chris private for MCP")
+        token = self.token("dana", ["mcp"])
+        listed = json.loads(asyncio.run(self.call_mcp(token, "list_data_sources", {})).content[0].text)
+        names = [s["name"] for s in listed["data_sources"]]
+        self.assertIn("Sample retail", names)
+        self.assertNotIn(private["name"], names)
+        described = asyncio.run(self.call_mcp(token, "describe_data_source", {"data_source": private["id"]}))
+        self.assertTrue(described.is_error)
+
+    def test_the_store_applies_the_same_rules(self):
+        from backend import service
+        from backend.errors import Forbidden
+
+        sample = self.sample_id()
+        token = security.set_current(security.Principal("viewer", frozenset({"ux"}), "ux", "session"))
+        try:
+            with self.assertRaises(Forbidden):
+                service._update_owned(sample, {"name": "Renamed by someone else"})
+            before = service.list_tables(sample)
+            service._update_tables(sample, {"included": 0})
+            self.assertEqual([t["included"] for t in service.list_tables(sample)], [t["included"] for t in before])
+        finally:
+            security.reset_current(token)
 
     # --- REST API ----------------------------------------------------------------------------
 
@@ -277,6 +374,24 @@ class DoAsTests(unittest.TestCase):
     def test_unsafe_user_names_are_not_passed_down(self):
         with self.assertRaises(BadRequest):
             warehouse.check_do_as_user("bob; DROP")
+
+
+class MigrationTests(unittest.TestCase):
+    def test_existing_data_sources_belong_to_the_admin_and_stay_public(self):
+        import sqlite3
+
+        from backend import db
+
+        folder = tempfile.mkdtemp(prefix="chartflow-migrate-")
+        with sqlite3.connect(os.path.join(folder, "chartflow.db")) as conn:
+            conn.execute(
+                "CREATE TABLE data_sources (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', "
+                "kind TEXT NOT NULL, dialect TEXT NOT NULL, config TEXT NOT NULL DEFAULT '{}', refreshed_at TEXT, created_at TEXT NOT NULL)"
+            )
+            conn.execute("INSERT INTO data_sources (id, name, kind, dialect, created_at) VALUES ('s1', 'Old', 'trino', 'trino', 'now')")
+        with mock.patch.dict(os.environ, {"CHARTFLOW_DATA_DIR": folder}):
+            row = db.one("SELECT owner, visibility FROM data_sources WHERE id = 's1'")
+        self.assertEqual((row["owner"], row["visibility"]), ("admin", "public"))
 
 
 class BootstrapTests(unittest.TestCase):

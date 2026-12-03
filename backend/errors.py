@@ -7,3 +7,7 @@ class BadRequest(Exception):
 
 class NotFound(Exception):
     """The data source, table, chat or answer is not in the catalog."""
+
+
+class Forbidden(Exception):
+    """The caller may see this, but not change it: only its owner or an admin can."""

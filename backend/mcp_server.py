@@ -12,7 +12,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
 from backend import advanced, tools
-from backend.errors import BadRequest, NotFound
+from backend.errors import BadRequest, Forbidden, NotFound
 
 mcp = MCPServer(
     "ChartFlow",
@@ -61,13 +61,13 @@ def _content(reply: tools.Reply):
 def _guard(func):
     try:
         return _content(func())
-    except (BadRequest, NotFound) as exc:
+    except (BadRequest, Forbidden, NotFound) as exc:
         raise ValueError(str(exc)) from exc
 
 
 @mcp.tool()
 def list_data_sources() -> str:
-    """List the data sources (warehouse connections) with their SQL dialect: trino or impala."""
+    """List the data sources (warehouse connections) you can use, your own and public ones, with their SQL dialect: trino or impala."""
     return _guard(lambda: tools.list_data_sources())
 
 

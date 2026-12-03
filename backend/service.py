@@ -12,8 +12,8 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from backend import advanced, audit, catalog, chats, charts, db, dialects, judge, model_settings, planner, sql_guard, warehouse
-from backend.errors import BadRequest, NotFound
+from backend import advanced, audit, catalog, chats, charts, db, dialects, judge, model_settings, planner, security, sql_guard, warehouse
+from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import max_rows, query_timeout
 
 log = logging.getLogger("chartflow")
@@ -29,12 +29,16 @@ def _now() -> str:
 # --- data sources -----------------------------------------------------------------------------
 
 def resolve(name_or_id: str) -> dict:
-    """Find a data source by id, or by exact name when that name is unique."""
+    """Find a data source the caller may use, by id or by a name unique among those.
+
+    Sources the caller may not see are reported as missing, so their names stay private.
+    """
     ref = str(name_or_id or "").strip()
-    row = db.one("SELECT * FROM data_sources WHERE id = ?", (ref,))
+    visible, params = security.visible_sql()
+    row = db.one(f"SELECT * FROM data_sources WHERE id = ? AND {visible}", (ref, *params))
     if row:
         return row
-    matches = db.many("SELECT * FROM data_sources WHERE lower(name) = lower(?)", (ref,))
+    matches = db.many(f"SELECT * FROM data_sources WHERE lower(name) = lower(?) AND {visible} ORDER BY created_at", (ref, *params))
     if len(matches) == 1:
         return matches[0]
     if not matches:
@@ -47,16 +51,33 @@ def _counts(source_id: str) -> dict:
     return {"table_count": row["tables"], "included_count": int(row["included"])}
 
 
+def _editable(ref: str) -> dict:
+    """A data source the caller may change: their own, or any for an admin."""
+    source = resolve(ref)
+    if not security.owns(source["owner"]):
+        raise Forbidden("Only the owner or an admin can change this data source.")
+    return source
+
+
+def _app_credentials(owner: str) -> bool:
+    """CDW_PASSWORD, CDW_JWT and Cloudera AI data connections are the app's own sign-in, so only admins' sources use them."""
+    return security.user_is_admin(owner)
+
+
 def public_source(row: dict) -> dict:
     return {
         "id": row["id"], "name": row["name"], "description": row["description"], "kind": row["kind"], "dialect": row["dialect"],
         "kind_label": warehouse.KINDS[row["kind"]]["label"], "config": row["config"] or {}, "refreshed_at": row["refreshed_at"],
-        "created_at": row["created_at"], **warehouse.secrets_status(row["id"]), **_counts(row["id"]),
+        "created_at": row["created_at"], "owner": row["owner"], "visibility": row["visibility"], "can_edit": security.owns(row["owner"]),
+        "app_credentials": _app_credentials(row["owner"]),
+        **warehouse.secrets_status(row["id"], _app_credentials(row["owner"])), **_counts(row["id"]),
     }
 
 
 def list_data_sources() -> list[dict]:
-    return [public_source(row) for row in db.many("SELECT * FROM data_sources ORDER BY created_at")]
+    """The caller's own data sources and the public ones; every one for an admin."""
+    visible, params = security.visible_sql()
+    return [public_source(row) for row in db.many(f"SELECT * FROM data_sources WHERE {visible} ORDER BY created_at", params)]
 
 
 def get_data_source(ref: str) -> dict:
@@ -72,32 +93,45 @@ def _name(value) -> str:
     return name
 
 
-def create_data_source(payload: dict) -> dict:
+def _check_connection(config: dict, owner: str) -> None:
+    if config.get("data_connection") and not _app_credentials(owner):
+        raise Forbidden("Only an admin's data sources can use a Cloudera AI data connection, because it signs in as the app.")
+
+
+def create_data_source(payload: dict, owner: str = "", visibility: str = "") -> dict:
     kind = str(payload.get("kind") or "")
     config = warehouse.check_config(kind, payload.get("config") or {})
     name = _name(payload.get("name"))
-    if db.one("SELECT id FROM data_sources WHERE lower(name) = lower(?)", (name,)):
-        raise BadRequest(f"A data source named {name!r} already exists.")
+    owner = owner or security.new_owner()
+    if db.one("SELECT id FROM data_sources WHERE lower(name) = lower(?) AND owner = ?", (name, owner)):
+        raise BadRequest(f"You already have a data source named {name!r}.")
     description = str(payload.get("description") or "").strip()
     if len(description) > 500:
         raise BadRequest("Description must be 500 characters or fewer.")
+    _check_connection(config, owner)
     source_id = str(uuid.uuid4())
     db.insert("data_sources", {
         "id": source_id, "name": name, "description": description, "kind": kind, "dialect": warehouse.KINDS[kind]["dialect"],
-        "config": config, "refreshed_at": None, "created_at": _now(),
+        "config": config, "refreshed_at": None, "created_at": _now(), "owner": owner,
+        "visibility": visibility or security.check_visibility(payload.get("visibility")),
     })
     warehouse.set_secrets(source_id, payload.get("secrets") or {})
     return public_source(resolve(source_id))
 
 
 def update_data_source(ref: str, payload: dict) -> dict:
-    current = resolve(ref)
+    current = _editable(ref)
     fields: dict = {}
-    if "name" in payload:
-        name = _name(payload.get("name"))
-        clash = db.one("SELECT id FROM data_sources WHERE lower(name) = lower(?) AND id != ?", (name, current["id"]))
+    if "owner" in payload and payload.get("owner") != current["owner"]:
+        fields["owner"] = security.check_new_owner(payload.get("owner"))
+    owner = fields.get("owner", current["owner"])
+    if "visibility" in payload:
+        fields["visibility"] = security.check_visibility(payload.get("visibility"), current["visibility"])
+    if "name" in payload or "owner" in fields:
+        name = _name(payload.get("name", current["name"]))
+        clash = db.one("SELECT id FROM data_sources WHERE lower(name) = lower(?) AND owner = ? AND id != ?", (name, owner, current["id"]))
         if clash:
-            raise BadRequest(f"A data source named {name!r} already exists.")
+            raise BadRequest(f"{owner} already has a data source named {name!r}.")
         fields["name"] = name
     if "description" in payload:
         description = str(payload.get("description") or "").strip()
@@ -106,15 +140,34 @@ def update_data_source(ref: str, payload: dict) -> dict:
         fields["description"] = description
     if "config" in payload and current["kind"] != "sample":
         fields["config"] = warehouse.check_config(current["kind"], payload["config"] or {})
+    _check_connection(fields.get("config", current["config"] or {}), owner)
+    _update_owned(current["id"], fields)
     if "secrets" in payload or "clear" in payload:
         warehouse.set_secrets(current["id"], payload.get("secrets") or {}, payload.get("clear") or [])
-    db.update("data_sources", current["id"], fields)
+    if "owner" in fields:
+        warehouse.forget_engines(current["id"])
     return public_source(resolve(current["id"]))
 
 
+def _update_owned(source_id: str, fields: dict) -> None:
+    """Change a data source row, only where the caller may: the store checks ownership too."""
+    if not fields:
+        return
+    keys = list(fields)
+    cells = [db.dumps(fields[key]) if key == "config" else fields[key] for key in keys]
+    owned, params = security.owned_sql()
+    changed = db.execute(
+        f"UPDATE data_sources SET {', '.join(f'{key} = ?' for key in keys)} WHERE id = ? AND {owned}", (*cells, source_id, *params)
+    )
+    if not changed:
+        raise Forbidden("Only the owner or an admin can change this data source.")
+
+
 def delete_data_source(ref: str) -> None:
-    current = resolve(ref)
-    db.execute("DELETE FROM data_sources WHERE id = ?", (current["id"],))
+    current = _editable(ref)
+    owned, params = security.owned_sql()
+    if not db.execute(f"DELETE FROM data_sources WHERE id = ? AND {owned}", (current["id"], *params)):
+        raise Forbidden("Only the owner or an admin can delete this data source.")
     db.execute("DELETE FROM conversations WHERE source_id = ?", (current["id"],))
     warehouse.forget(current["id"])
 
@@ -124,13 +177,17 @@ def test_connection(payload: dict) -> dict:
     kind = str(payload.get("kind") or "")
     config = warehouse.check_config(kind, payload.get("config") or {})
     secrets = {}
+    owner = security.new_owner()
     ref = str(payload.get("id") or "")
     if ref:
-        secrets = warehouse.get_secrets(resolve(ref)["id"])
+        saved = _editable(ref)
+        owner = saved["owner"]
+        secrets = warehouse.get_secrets(saved["id"])
+    _check_connection(config, owner)
     for key in ("password", "token"):
         if str(payload.get("secrets", {}).get(key) or "").strip():
             secrets[key] = str(payload["secrets"][key]).strip()
-    return warehouse.test(kind, config, secrets)
+    return warehouse.test(kind, config, secrets, _app_credentials(owner))
 
 
 def ensure_sample() -> None:
@@ -140,12 +197,12 @@ def ensure_sample() -> None:
     source = create_data_source({
         "name": "Sample retail", "kind": "sample", "config": {},
         "description": "Made-up retail sales (orders, products, stores, customers) in DuckDB. Try the app here before connecting a warehouse.",
-    })
+    }, owner=security.admin_name(), visibility=security.PUBLIC)
     catalog.refresh(resolve(source["id"]))
 
 
 def refresh_catalog(ref: str, progress_id: str = "") -> dict:
-    source = resolve(ref)
+    source = _editable(ref)
     catalog.refresh(source, progress_id)
     return get_data_source(source["id"])
 
@@ -158,7 +215,7 @@ def list_tables(ref: str) -> list[dict]:
 
 
 def update_table(ref: str, table_id: str, payload: dict) -> dict:
-    source = resolve(ref)
+    source = _editable(ref)
     row = catalog.get_table(source["id"], table_id)
     fields: dict = {}
     if "included" in payload:
@@ -168,14 +225,26 @@ def update_table(ref: str, table_id: str, payload: dict) -> dict:
         if len(description) > 500:
             raise BadRequest("Description must be 500 characters or fewer.")
         fields["description"] = description
-    db.update("catalog_tables", row["id"], fields)
+    _update_tables(source["id"], fields, "id = ?", (row["id"],))
     return catalog.public_table(catalog.get_table(source["id"], table_id), source)
 
 
 def set_all_tables(ref: str, included: bool) -> list[dict]:
-    source = resolve(ref)
-    db.execute("UPDATE catalog_tables SET included = ? WHERE source_id = ?", (1 if included else 0, source["id"]))
+    source = _editable(ref)
+    _update_tables(source["id"], {"included": 1 if included else 0})
     return list_tables(source["id"])
+
+
+def _update_tables(source_id: str, fields: dict, where: str = "1 = 1", params: tuple = ()) -> None:
+    """Change catalog rows of a data source, only where the caller owns the source."""
+    if not fields:
+        return
+    owned, owner_params = security.owned_sql()
+    db.execute(
+        f"UPDATE catalog_tables SET {', '.join(f'{key} = ?' for key in fields)} "
+        f"WHERE source_id = ? AND {where} AND source_id IN (SELECT id FROM data_sources WHERE {owned})",
+        (*fields.values(), source_id, *params, *owner_params),
+    )
 
 
 def table_preview(ref: str, table_id: str, rows: int = 25) -> dict:

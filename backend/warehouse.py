@@ -8,7 +8,9 @@ Kinds of data source:
 - sample: the bundled DuckDB retail warehouse, for trying the app without a warehouse.
 
 Passwords and tokens are kept in `connections.json` (mode 0600) in the data directory
-and are never returned by the API. CDW_PASSWORD and CDW_JWT are used when nothing is saved.
+and are never returned by the API. CDW_PASSWORD and CDW_JWT are used when nothing is saved,
+but only for data sources owned by an admin: they are the app's own sign-in, as are
+Cloudera AI Data Connections.
 """
 
 import hashlib
@@ -90,16 +92,21 @@ def forget(source_id: str) -> None:
         everything = _load_secrets()
         if everything.pop(source_id, None) is not None:
             _save_secrets(everything)
+    forget_engines(source_id)
+
+
+def forget_engines(source_id: str) -> None:
+    with _lock:
         cached = [_engines.pop(key) for key in list(_engines) if key.startswith(f"{source_id}\0")]
     for item in cached:
         item[1].dispose()
 
 
-def secrets_status(source_id: str) -> dict:
+def secrets_status(source_id: str, app_credentials: bool = True) -> dict:
     saved = get_secrets(source_id)
     return {
-        "password_set": bool(saved.get("password") or os.environ.get("CDW_PASSWORD")),
-        "token_set": bool(saved.get("token") or os.environ.get("CDW_JWT")),
+        "password_set": bool(saved.get("password") or app_credentials and os.environ.get("CDW_PASSWORD")),
+        "token_set": bool(saved.get("token") or app_credentials and os.environ.get("CDW_JWT")),
     }
 
 
@@ -207,17 +214,22 @@ def trino_connect_args(config: dict, do_as_user: str = "") -> dict:
     return args
 
 
-def build_engine(kind: str, config: dict, secrets: dict, source_id: str = "", do_as_user: str = "") -> Engine:
-    """An engine for a data source. With `do_as_user`, queries run as that user on the warehouse."""
+def build_engine(kind: str, config: dict, secrets: dict, source_id: str = "", do_as_user: str = "", app_credentials: bool = True) -> Engine:
+    """An engine for a data source. With `do_as_user`, queries run as that user on the warehouse.
+
+    Without `app_credentials` the app's own sign-in (CDW_PASSWORD, CDW_JWT, data connections) is not used.
+    """
     if kind == "sample":
         from backend import sample_warehouse
 
         path = sample_warehouse.ensure()
         return create_engine(f"duckdb:///{path}", connect_args={"read_only": True})
-    password = secrets.get("password") or os.environ.get("CDW_PASSWORD", "")
-    token = secrets.get("token") or os.environ.get("CDW_JWT", "")
+    password = secrets.get("password") or (os.environ.get("CDW_PASSWORD", "") if app_credentials else "")
+    token = secrets.get("token") or (os.environ.get("CDW_JWT", "") if app_credentials else "")
     if kind == "impala":
         if config.get("data_connection"):
+            if not app_credentials:
+                raise BadRequest("Only an admin's data sources can use a Cloudera AI data connection.")
             return _data_connection_engine(config["data_connection"], do_as_user)
         args: dict = {"use_http_transport": True, "http_path": config.get("http_path") or "cliservice", "use_ssl": config.get("use_ssl", True)}
         if config.get("use_ssl", True):
@@ -289,14 +301,15 @@ def engine_for(source: dict) -> Engine:
     secrets = get_secrets(source["id"])
     config = source["config"] or {}
     user = do_as_user_for(source)
+    app_credentials = security.user_is_admin(source.get("owner", ""))
     key = f"{source['id']}\0{user}"
-    fingerprint = _fingerprint(source["kind"], config, secrets)
+    fingerprint = _fingerprint(source["kind"], {**config, "app_credentials": app_credentials}, secrets)
     with _lock:
         cached = _engines.get(key)
         if cached and cached[0] == fingerprint:
             _engines[key] = _engines.pop(key)  # most recently used last
             return cached[1]
-    engine = build_engine(source["kind"], config, secrets, source["id"], user)
+    engine = build_engine(source["kind"], config, secrets, source["id"], user, app_credentials)
     stale = []
     with _lock:
         old = _engines.pop(key, None)
@@ -361,7 +374,7 @@ def _clean_error(exc: Exception) -> str:
     return text[:600]
 
 
-def test(kind: str, config: dict, secrets: dict) -> dict:
+def test(kind: str, config: dict, secrets: dict, app_credentials: bool = True) -> dict:
     """Open a connection and run SELECT 1. A failure is a normal result, not an HTTP error.
 
     With do-as on, the test runs as the signed-in user, which also checks that the
@@ -371,7 +384,7 @@ def test(kind: str, config: dict, secrets: dict) -> dict:
     engine = None
     try:
         user = do_as_user_for({"kind": kind, "config": config})
-        engine = build_engine(kind, config, secrets, do_as_user=user)
+        engine = build_engine(kind, config, secrets, do_as_user=user, app_credentials=app_credentials)
         future = _pool.submit(lambda: _scalar(engine, "SELECT 1"))
         future.result(timeout=30)
         detail = f"Connected to {KINDS[kind]['label']}" + (f", running queries as {user}." if user else ".")

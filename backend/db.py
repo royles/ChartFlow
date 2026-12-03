@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from backend import security
 from backend.settings import data_dir
 
 _init_lock = threading.Lock()
@@ -135,6 +136,15 @@ def _init(conn: sqlite3.Connection) -> None:
             except sqlite3.OperationalError as exc:
                 if "duplicate column" not in str(exc).lower():
                     raise
+    # Data sources from before ownership belong to the first admin and stay shared.
+    for definition in ("owner TEXT NOT NULL DEFAULT ''", "visibility TEXT NOT NULL DEFAULT 'private'"):
+        try:
+            conn.execute(f"ALTER TABLE data_sources ADD COLUMN {definition}")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
+    conn.execute("UPDATE data_sources SET owner = ?, visibility = 'public' WHERE owner = ''", (security.admin_name(),))
+    conn.execute("CREATE INDEX IF NOT EXISTS data_sources_owner ON data_sources(owner)")
 
 
 def _row(row: sqlite3.Row | None) -> dict | None:

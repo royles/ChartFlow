@@ -11,8 +11,8 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from backend import db, progress, warehouse
-from backend.errors import BadRequest, NotFound
+from backend import db, progress, security, warehouse
+from backend.errors import BadRequest, Forbidden, NotFound
 
 MAX_TABLES = 300
 SAMPLE_ROWS = 3
@@ -65,6 +65,8 @@ def _stem(word: str) -> str:
 
 def refresh(source: dict, progress_id: str = "") -> dict:
     """Re-read the warehouse's tables and columns. Switched-on tables and descriptions are kept."""
+    if not security.owns(source.get("owner", "")):
+        raise Forbidden("Only the owner or an admin can refresh this data source.")
     progress.start(progress_id, source["name"])
     try:
         return _refresh(source, progress_id)

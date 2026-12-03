@@ -12,7 +12,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, Response
 
 from backend import accesslog, advanced, audit, chats, charts, judge, model_settings, model_test, progress, security, service, tools, warehouse
-from backend.errors import BadRequest, NotFound
+from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
 from backend.security import oauth, routes as auth_routes
 from backend.security.middleware import SecurityMiddleware
@@ -67,6 +67,8 @@ def _call(func):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except NotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Forbidden as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @app.get("/api/health")

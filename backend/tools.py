@@ -136,7 +136,7 @@ def rate_chart(interaction_id: str, rating: str, reason: str = "", comment: str 
 
 # Described for the in-app tester. Names and parameters match the MCP tools.
 CATALOG = [
-    {"name": "list_data_sources", "description": "List the warehouse connections and their SQL dialect.", "params": [], "fn": list_data_sources},
+    {"name": "list_data_sources", "description": "List the warehouse connections you can use (your own and public ones) and their SQL dialect.", "params": [], "fn": list_data_sources},
     {"name": "describe_data_source", "description": "Tables, columns, join keys and the SQL dialect rules for one data source. Read this before writing SQL.",
      "params": [{"name": "data_source", "type": "string", "required": True, "help": "Id or unique name"}], "fn": describe_data_source},
     {"name": "find_data", "description": "Find the tables and columns that look relevant to a question.",
