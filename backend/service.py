@@ -330,6 +330,7 @@ def run_query(ref: str, sql: str, max_rows_: int = 0) -> dict:
     started = time.monotonic()
     out = _execute(source, sql, int(max_rows_ or 0))
     plan = charts.plan_chart(out["columns"], out["rows"], "")
+    out["rows"] = charts.sort_rows(plan, out["columns"], out["rows"])
     return {
         "data_source": {"id": source["id"], "name": source["name"], "dialect": source["dialect"]},
         "sql": out["sql"], "columns": out["columns"], "rows": out["rows"], "row_count": len(out["rows"]),
@@ -343,6 +344,7 @@ def make_chart(ref: str, sql: str, hint: dict | None = None, question: str = "",
     started = time.monotonic()
     out = _execute(source, sql)
     plan = charts.plan_chart(out["columns"], out["rows"], question, hint or {})
+    out["rows"] = charts.sort_rows(plan, out["columns"], out["rows"])
     interaction_id = audit.record({
         "source": source_kind, "source_id": source["id"], "source_name": source["name"], "dialect": source["dialect"],
         "question": question or f"Chart of: {out['sql'][:200]}", "mode": "chart", "sql": out["sql"], "chart_type": plan["type"],
@@ -423,6 +425,7 @@ def ask(ref: str, question: str, source_kind: str = "api", conversation_id: str 
     if not _NAMED_CHART.search(question):
         hint.pop("type", None)  # the first chart follows best practice for the data unless the person named a type
     plan = charts.plan_chart(out["columns"], out["rows"], question, hint)
+    out["rows"] = charts.sort_rows(plan, out["columns"], out["rows"])
     narrative = ""
     steps = list(agent["steps"])
     try:

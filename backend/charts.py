@@ -16,7 +16,7 @@ import copy
 import json
 import re
 
-from backend.datashape import profile, safe_keys
+from backend.datashape import period_key, profile, safe_keys
 
 MAX_CATEGORIES = 20  # categories on one axis before the rest are dropped
 MAX_SERIES = 7  # colours in one chart before the rest are dropped
@@ -89,7 +89,7 @@ def plan_chart(columns: list[dict], rows: list[list], question: str = "", hint: 
 
     title = str(hint.get("title") or "").strip() or _default_title(shape)
     keys = dict(zip(names, safe_keys(names)))
-    data_rows, trimmed = _limit_rows(shape, rows, names)
+    data_rows, trimmed = _limit_rows(shape, rows, names, {c['name']: c for c in prof})
     shape["notes"].extend(trimmed)
     description = _describe(shape, prof, rows, names, title)
     spec = None if shape["type"] == "table" else _build_spec(shape, prof, data_rows, names, keys, title, description)
@@ -270,8 +270,9 @@ def _index(prof: list[dict], name: str) -> int:
 # Limiting what is drawn
 
 
-def _limit_rows(shape: dict, rows: list[list], names: list[str]) -> tuple[list[list], list[str]]:
-    """Keep the most important categories so the chart stays readable."""
+def _limit_rows(shape: dict, rows: list[list], names: list[str], by_name: dict | None = None) -> tuple[list[list], list[str]]:
+    """Keep the most important categories so the chart stays readable. For dates and periods, keep the latest."""
+    by_name = by_name or {}
     notes: list[str] = []
     kind = shape["type"]
     if kind in ("table", "kpi", "histogram", "scatter") or not rows:
@@ -286,9 +287,13 @@ def _limit_rows(shape: dict, rows: list[list], names: list[str]) -> tuple[list[l
         for row in out:
             weights[row[index[color]]] = weights.get(row[index[color]], 0) + (_number(row[index[measure]]) if measure else 1)
         if len(weights) > MAX_SERIES and kind not in ("heatmap",):
-            keep = {key for key, _ in sorted(weights.items(), key=lambda pair: pair[1], reverse=True)[:MAX_SERIES]}
+            if _is_time(by_name.get(color)):
+                keep = set(_time_order(by_name[color], weights)[-MAX_SERIES:])
+                notes.append(f"Only the latest {MAX_SERIES} {color} values are drawn; {len(weights) - MAX_SERIES} earlier ones are in the data.")
+            else:
+                keep = {key for key, _ in sorted(weights.items(), key=lambda pair: pair[1], reverse=True)[:MAX_SERIES]}
+                notes.append(f"Only the {MAX_SERIES} largest {color} values are drawn; {len(weights) - MAX_SERIES} more are in the data.")
             out = [row for row in out if row[index[color]] in keep]
-            notes.append(f"Only the {MAX_SERIES} largest {color} values are drawn; {len(weights) - MAX_SERIES} more are in the data.")
 
     nominal_axis = category and category in index and kind in ("bar", "grouped_bar", "stacked_bar", "donut", "heatmap")
     if nominal_axis:
@@ -298,11 +303,28 @@ def _limit_rows(shape: dict, rows: list[list], names: list[str]) -> tuple[list[l
                 _number(row[index[measure]]) if measure and not shape.get("fold") else 1
             )
         limit = {"donut": 6, "heatmap": 40}.get(kind, MAX_CATEGORIES)
-        if len(totals) > limit:
+        if len(totals) > limit and _is_time(by_name.get(category)):
+            keep = set(_time_order(by_name[category], totals)[-limit:])
+            out = [row for row in out if row[index[category]] in keep]
+            notes.append(f"Only the latest {limit} {category} values are drawn; {len(totals) - limit} earlier ones are in the data.")
+        elif len(totals) > limit:
             keep = {key for key, _ in sorted(totals.items(), key=lambda pair: pair[1], reverse=True)[:limit]}
             out = [row for row in out if row[index[category]] in keep]
             notes.append(f"Only the top {limit} {category} values by {measure or 'count'} are drawn; {len(totals) - limit} more are in the data.")
     return out, notes
+
+
+def sort_rows(plan: dict, columns: list[dict], rows: list[list]) -> list[list]:
+    """Rows in time order along the chart's time axis (then its time series), for the data table under the chart."""
+    by_name = {column["name"]: column for column in plan.get("profile") or []}
+    names = [column["name"] for column in columns]
+    fields = plan.get("fields") or {}
+    order = [name for name in (fields.get("x"), fields.get("color")) if name in names and _is_time(by_name.get(name))]
+    if not order or not rows:
+        return rows
+    ranks = {name: _time_rank(by_name[name], (row[names.index(name)] for row in rows)) for name in order}
+    last = len(rows)
+    return sorted(rows, key=lambda row: [ranks[name].get(row[names.index(name)], last) for name in order])
 
 
 def _number(value) -> float:
@@ -446,12 +468,14 @@ def _build_spec(shape, prof, rows, names, keys, title, description) -> dict:
     if kind == "heatmap":
         measure = y_names[0]
         spec["height"] = 380
+        x_sort = _time_order(by_name[x], (row[names.index(x)] for row in rows)) if _is_time(by_name.get(x)) else None
+        y_sort = _time_order(by_name[color], (row[names.index(color)] for row in rows)) if _is_time(by_name.get(color)) else None
         spec["layer"] = [
             {
                 "mark": "rect",
                 "encoding": {
-                    "x": {"field": keys[x], "type": "nominal", "title": axis_title(x), "sort": None, "axis": {"labelAngle": -40}},
-                    "y": {"field": keys[color], "type": "nominal", "title": axis_title(color), "sort": None},
+                    "x": {"field": keys[x], "type": "ordinal" if x_sort else "nominal", "title": axis_title(x), "sort": x_sort, "axis": {"labelAngle": -40}},
+                    "y": {"field": keys[color], "type": "ordinal" if y_sort else "nominal", "title": axis_title(color), "sort": y_sort},
                     "color": {"field": keys[measure], "type": "quantitative", "title": pretty(measure), "scale": {"scheme": "blues"}, "legend": {"format": _number_format(by_name[measure])}},
                     "tooltip": tooltip,
                 },
@@ -462,8 +486,8 @@ def _build_spec(shape, prof, rows, names, keys, title, description) -> dict:
                 {
                     "mark": {"type": "text", "fontSize": 11},
                     "encoding": {
-                        "x": {"field": keys[x], "type": "nominal", "title": axis_title(x), "sort": None},
-                        "y": {"field": keys[color], "type": "nominal", "title": axis_title(color), "sort": None},
+                        "x": {"field": keys[x], "type": "ordinal" if x_sort else "nominal", "title": axis_title(x), "sort": x_sort},
+                        "y": {"field": keys[color], "type": "ordinal" if y_sort else "nominal", "title": axis_title(color), "sort": y_sort},
                         "text": {"field": keys[measure], "type": "quantitative", "format": _number_format(by_name[measure])},
                         "color": {"condition": {"test": f"datum['{keys[measure]}'] > {_midpoint(by_name[measure])}", "value": "white"}, "value": "black"},
                     },
@@ -541,9 +565,10 @@ def _build_xy(spec: dict, shape: dict, by_name: dict, rows: list[list], keys: di
         value["field"] = value_field
     if kind in ("bar", "grouped_bar", "stacked_bar"):
         value["scale"] = {"zero": True}
+    names = list(keys)
     category = {"field": cat_field, "type": cat_type, "title": cat_title}
     if time_axis:
-        category["sort"] = "ascending"
+        category["sort"] = "ascending" if cat_type == "temporal" else _time_order(xcol, (row[names.index(x)] for row in rows))
     elif cat_type in ("nominal", "ordinal"):
         category["sort"] = "-x" if horizontal else "-y"
     if cat_type in ("nominal", "ordinal") and not time_axis:
@@ -563,6 +588,8 @@ def _build_xy(spec: dict, shape: dict, by_name: dict, rows: list[list], keys: di
     encoding["tooltip"] = tips
 
     series = {"field": series_field, "type": "nominal", "title": series_title, "scale": {"range": PALETTE}} if series_field else None
+    if series and color and _is_time(by_name.get(color)):
+        series["sort"] = _time_order(by_name[color], (row[names.index(color)] for row in rows))
     if kind == "bar" and not (fold and x):
         mark = {"type": "bar", "color": PALETTE[0], "cornerRadiusEnd": 2}
         if len(rows) <= LABEL_LIMIT:
@@ -587,7 +614,7 @@ def _build_xy(spec: dict, shape: dict, by_name: dict, rows: list[list], keys: di
         spec["mark"] = {"type": "bar", "cornerRadiusEnd": 2}
     elif kind == "grouped_bar":
         spec["mark"] = {"type": "bar", "cornerRadiusEnd": 2}
-        encoding["xOffset"] = {"field": series_field, "type": "nominal"}
+        encoding["xOffset"] = {"field": series_field, "type": "nominal", **({"sort": series["sort"]} if "sort" in series else {})}
     elif kind == "stacked_bar":
         spec["mark"] = {"type": "bar"}
     elif kind == "area":
@@ -616,6 +643,25 @@ def _horizontal(shape, by_name) -> bool:
 def _midpoint(column: dict) -> float:
     low, high = column.get("min") or 0, column.get("max") or 0
     return (low + high) / 2
+
+
+def _is_time(column: dict | None) -> bool:
+    return bool(column) and column["role"] in ("temporal", "ordinal_time")
+
+
+def _time_order(column: dict, values) -> list:
+    """Distinct values in time order. Period labels such as 2024-Q3 or March sort by date, not alphabetically."""
+    present = list(dict.fromkeys(value for value in values if value is not None))
+    if column.get("dtype") == "period":
+        return sorted(present, key=lambda value: (period_key(value) or ("", 0, 0))[1:])
+    try:
+        return sorted(present)
+    except TypeError:
+        return sorted(present, key=str)
+
+
+def _time_rank(column: dict, values) -> dict:
+    return {value: rank for rank, value in enumerate(_time_order(column, values))}
 
 
 def _vl_type(column: dict) -> str:

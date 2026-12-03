@@ -40,7 +40,7 @@ Rules for the final query:
 - One read-only SELECT (a WITH clause is fine) using only the tables above, in the SQL dialect above.
 - Aggregate in SQL so each row is one point to plot: a time or category column, then the measure(s). Add one more category column only to split into coloured series.
 - Give every output column a short snake_case alias. Do not return unused columns, ids or free text.
-- For a time series, truncate dates to the grain asked for (or month if unspecified) and ORDER BY the date.
+- For a time series, truncate dates to the grain asked for (or month if unspecified) and ORDER BY the date itself, never by a text label (a label like 2024-Q3 or 'Mar 2024' sorts wrongly as text). Prefer returning a real date (date_trunc) over a formatted label.
 - For rankings, ORDER BY the measure DESC and LIMIT 10 unless the question says otherwise.
 - If a filter value is uncertain (spelling, case), check it with an exploratory query first.
 - Leave chart.type as "auto" unless the question names a chart type (bar, line, pie, scatter, heatmap, table...). The app picks the best chart for the data it gets back.

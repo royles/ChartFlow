@@ -3,7 +3,8 @@
 Each column gets a role the chart chooser understands:
 
 - temporal: dates, timestamps, or text that is consistently an ISO date
-- ordinal_time: whole numbers named like a part of a date (year, month, quarter, week...)
+- ordinal_time: whole numbers named like a part of a date (year, month, quarter, week...), or period labels
+  such as 2024-Q3, Q3 2024, 2024-W05, Jan 2024, March or Monday, which carry their chronological order
 - quantitative: numbers to measure and aggregate
 - nominal: categories (text, booleans, and identifiers with few distinct values)
 - identifier: a key that is unique per row; useful for lookup but not for plotting
@@ -19,6 +20,78 @@ _TIME_PART = re.compile(
     r"\w+_(year|month|quarter|week|day|hour))$",
     re.IGNORECASE,
 )
+_MONTHS = {name: i for i, names in enumerate(
+    [("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",), ("jun", "june"), ("jul", "july"),
+     ("aug", "august"), ("sep", "sept", "september"), ("oct", "october"), ("nov", "november"), ("dec", "december")], start=1)
+    for name in names}
+_DAYS = {name: i for i, names in enumerate(
+    [("mon", "monday"), ("tue", "tues", "tuesday"), ("wed", "wednesday"), ("thu", "thur", "thurs", "thursday"),
+     ("fri", "friday"), ("sat", "saturday"), ("sun", "sunday")], start=1)
+    for name in names}
+_YEAR = r"(?:fy\s?)?(\d{4}|\d{2})"
+_PERIODS = [
+    # (kind, pattern, which groups are (year, part))
+    ("quarter", re.compile(rf"^{_YEAR}\s*[-/ ]?\s*q([1-4])$", re.I), (1, 2)),
+    ("quarter", re.compile(rf"^q([1-4])\s*[-/ ]?\s*{_YEAR}$", re.I), (2, 1)),
+    ("half", re.compile(rf"^{_YEAR}\s*[-/ ]?\s*h([12])$", re.I), (1, 2)),
+    ("half", re.compile(rf"^h([12])\s*[-/ ]?\s*{_YEAR}$", re.I), (2, 1)),
+    ("week", re.compile(rf"^{_YEAR}\s*[-/ ]?\s*w(\d{{1,2}})$", re.I), (1, 2)),
+    ("week", re.compile(rf"^w(?:eek)?\s*(\d{{1,2}})\s*[-/ ]?\s*{_YEAR}$", re.I), (2, 1)),
+    ("month", re.compile(r"^(\d{4})[-/](\d{1,2})$"), (1, 2)),
+    ("month", re.compile(r"^(\d{1,2})[-/](\d{4})$"), (2, 1)),
+    ("month", re.compile(rf"^([a-z]{{3,9}})\.?\s*[-/ ']?\s*{_YEAR}$", re.I), (2, 1)),
+    ("month", re.compile(rf"^{_YEAR}\s*[-/ ]?\s*([a-z]{{3,9}})$", re.I), (1, 2)),
+    ("quarter", re.compile(r"^q([1-4])$", re.I), (None, 1)),
+    ("half", re.compile(r"^h([12])$", re.I), (None, 1)),
+    ("month", re.compile(r"^([a-z]{3,9})\.?$", re.I), (None, 1)),
+    ("weekday", re.compile(r"^([a-z]{3,9})\.?$", re.I), (None, 1)),
+    ("year", re.compile(r"^fy\s?(\d{4}|\d{2})$", re.I), (1, None)),
+]
+
+
+def _year(text: str | None) -> int:
+    if not text:
+        return 0
+    value = int(text)
+    return value + 2000 if value < 100 else value
+
+
+def period_key(value) -> tuple[str, int, int] | None:
+    """(kind, year, position) for a period label, so labels sort in time order rather than alphabetically."""
+    text = str(value).strip()
+    for kind, pattern, (year_group, part_group) in _PERIODS:
+        found = pattern.match(text)
+        if not found:
+            continue
+        part = found.group(part_group) if part_group else "0"
+        if kind == "month" and not part.isdigit():
+            number = _MONTHS.get(part.lower())
+        elif kind == "weekday":
+            number = _DAYS.get(part.lower())
+        else:
+            number = int(part)
+        limits = {"month": 12, "week": 53, "quarter": 4, "half": 2, "weekday": 7, "year": 0}
+        if number is None or (limits[kind] and not 1 <= number <= limits[kind]):
+            continue
+        return kind, _year(found.group(year_group) if year_group else None), number
+    return None
+
+
+def period_order(values) -> list | None:
+    """The distinct values in time order when every one is the same kind of period label, else None."""
+    keys = {}
+    for value in values:
+        if value is None:
+            continue
+        key = period_key(value)
+        if key is None:
+            return None
+        keys[value] = key
+    if len(keys) < 2 or len({key[0] for key in keys.values()}) != 1:
+        return None
+    return sorted(keys, key=lambda value: keys[value][1:])
+
+
 _ID_NAME = re.compile(r"(^id$|_id$|_key$|^key$|_uuid$|^uuid$|_sk$)", re.IGNORECASE)
 
 
@@ -89,6 +162,11 @@ def profile(columns: list[dict], rows: list[list]) -> list[dict]:
             info["avg_length"] = round(sum(len(str(value)) for value in present) / len(present), 1)
             if all(_ISO.match(str(value)) for value in present) and distinct > 1:
                 dtype = info["dtype"] = "date_string"
+            else:
+                order = period_order(present)
+                if order is not None:
+                    dtype = info["dtype"] = "period"
+                    info["order"] = order
         info["role"] = _role(name, dtype, distinct, total, present)
         out.append(info)
     return out
@@ -97,6 +175,8 @@ def profile(columns: list[dict], rows: list[list]) -> list[dict]:
 def _role(name: str, dtype: str, distinct: int, total: int, present: list) -> str:
     if dtype in ("date", "datetime", "date_string"):
         return "temporal"
+    if dtype == "period":
+        return "ordinal_time"
     if dtype == "boolean":
         return "nominal"
     if dtype in ("integer", "float"):
