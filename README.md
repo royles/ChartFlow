@@ -76,6 +76,14 @@ If a warehouse source runs on workers started with `cdsw.workers`, they must cal
 
 Settings that can be set on the Advanced page or as environment variables: `CHARTFLOW_MAX_ROWS`, `CHARTFLOW_QUERY_TIMEOUT`, `CHARTFLOW_AGENT_STEPS`, `CHARTFLOW_AUDIT_RETENTION_DAYS`, `CHARTFLOW_MCP_ALLOWED_HOSTS`. Data lives in `CHARTFLOW_DATA_DIR` (default `data/`); passwords, tokens and model keys are stored there with owner-only permissions and never returned by the API. See `.env.example`.
 
+## Working with other Flow services
+
+ChartFlow stands alone; nothing here needs another app. To let a registry such as [IntelligentFlow](https://github.com/royles/IntelligentFlow) find it and connect it to DocFlow, ChartFlow and AgentFlow:
+
+- `GET /.well-known/flow-service.json` (public, no secrets) describes what ChartFlow offers over MCP, what it needs and the routes that configure it.
+- With `CHARTFLOW_HUB_URL`, `CHARTFLOW_HUB_KEY` (the hub's announce key) and `CHARTFLOW_PUBLIC_URL` set, ChartFlow announces itself to the hub at startup. Leave them blank to add it in the hub by hand.
+- The hub can share the list of other services with ChartFlow (`PUT /api/peers`, admin only). Anyone signed in can read it with `GET /api/peers`, and agents with the MCP tool `list_peers`. The list holds names, URLs, MCP URLs and capabilities, never tokens, and is empty until a hub shares it.
+
 ## Security
 
 ChartFlow signs in every caller itself, so it works the same on Cloudera AI and elsewhere, with no identity provider to run. The code is in `backend/security/`.

@@ -15,6 +15,7 @@ CONSENT_NOTE = "It will see what you can see, and data sources set to do-as will
 # admin may change it (checked by the service and in the store's SQL).
 _WRITE = {"POST", "PUT", "PATCH", "DELETE"}
 ADMIN_ROUTES = [
+    ({"PUT"}, re.compile(r"^/api/peers$")),
     ({"PUT", "POST"}, re.compile(r"^/api/models(/test)?$")),
     ({"PUT"}, re.compile(r"^/api/advanced$")),
     ({"GET"}, re.compile(r"^/api/audit(/export)?$")),
