@@ -78,7 +78,7 @@ Settings that can be set on the Advanced page or as environment variables: `CHAR
 
 ## Working with other Flow services
 
-ChartFlow stands alone; nothing here needs another app. To let a registry such as [IntelligentFlow](https://github.com/royles/IntelligentFlow) find it and connect it to DocFlow, ChartFlow and AgentFlow:
+ChartFlow stands alone; nothing here needs another app. To let a registry such as [WeaveFlow](https://github.com/royles/weaveflow) find it and connect it to DocFlow, ChartFlow and AgentFlow:
 
 - `GET /.well-known/flow-service.json` (public, no secrets) describes what ChartFlow offers over MCP, what it needs and the routes that configure it.
 - With `CHARTFLOW_HUB_URL`, `CHARTFLOW_HUB_KEY` (the hub's announce key) and `CHARTFLOW_PUBLIC_URL` set, ChartFlow announces itself to the hub at startup. Leave them blank to add it in the hub by hand.
