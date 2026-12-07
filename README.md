@@ -76,6 +76,18 @@ If a warehouse source runs on workers started with `cdsw.workers`, they must cal
 
 Settings that can be set on the Advanced page or as environment variables: `CHARTFLOW_MAX_ROWS`, `CHARTFLOW_QUERY_TIMEOUT`, `CHARTFLOW_AGENT_STEPS`, `CHARTFLOW_AUDIT_RETENTION_DAYS`, `CHARTFLOW_MCP_ALLOWED_HOSTS`. Data lives in `CHARTFLOW_DATA_DIR` (default `data/`); passwords, tokens and model keys are stored there with owner-only permissions and never returned by the API. See `.env.example`.
 
+### Developing the UI
+
+The built UI in `frontend/dist` is committed. To change it, run the API, then in a second terminal:
+
+```bash
+cd frontend
+npm install
+CDSW_APP_PORT=5173 CHARTFLOW_API_URL=http://127.0.0.1:8100 npm run dev
+```
+
+Rebuild the committed UI when you are done: `npm run build`.
+
 ## Working with other Flow services
 
 ChartFlow stands alone; nothing here needs another app. To let a registry such as [WeaveFlow](https://github.com/royles/weaveflow) find it and connect it to DocFlow, ChartFlow and AgentFlow:
@@ -133,17 +145,15 @@ ChartFlow is built on these open-source projects. Each keeps its own licence.
 | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) | The `/mcp` endpoint (Streamable HTTP) | MIT |
 | [boto3](https://github.com/boto/boto3) | AWS Bedrock models | Apache-2.0 |
 | [OpenAI Python SDK](https://github.com/openai/openai-python) | OpenAI client API servers | Apache-2.0 |
+| [python-multipart](https://github.com/Kludex/python-multipart) | Form parsing for sign-in and MCP OAuth | Apache-2.0 |
 | [HTTPX](https://github.com/encode/httpx) | HTTP client for the MCP transport and tests | BSD-3-Clause |
 | [React](https://github.com/facebook/react) | User interface | MIT |
 | [Vite](https://github.com/vitejs/vite) | UI build | MIT |
 
 Colours use the [Okabe-Ito](https://jfly.uni-koeln.de/color/) colour-blind-safe palette. The chart selection, SQL agent and judge are ChartFlow's own code. It is designed to run as a [Cloudera AI](https://docs.cloudera.com/machine-learning/cloud/index.html) application.
 
-## Develop
+## Tests
 
 ```bash
-cd frontend && npm install && npm run build      # the built UI in frontend/dist is committed
 python3 -m unittest discover -s tests -t .
 ```
-
-`npm run dev` needs `CDSW_APP_PORT` and `CHARTFLOW_API_URL`.
