@@ -15,7 +15,7 @@ import json
 import re
 from collections.abc import Callable
 
-from backend import catalog, dialects, models
+from backend import catalog, dialects, models, stopping
 from backend.errors import BadRequest
 
 PREVIEW_ROWS = 10
@@ -143,6 +143,7 @@ def run(
     steps: list[dict] = []
     last_error = ""
     for number in range(1, max_steps + 1):
+        stopping.check()
         final_chance = number == max_steps
         suffix = "\nThis is your last step: reply with the final action." if final_chance else ""
         reply = models.generate(cfg, prompt + ("\n" + "\n".join(transcript) if transcript else "") + suffix + "\nNext action (JSON only):")

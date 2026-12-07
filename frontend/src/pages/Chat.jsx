@@ -26,6 +26,7 @@ export default function Chat({ id }) {
   const [selected, setSelected] = useState(null)
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
+  const active = useRef(null)
   const [loading, setLoading] = useState(true)
   const [history, setHistory] = useState(false)
   const end = useRef(null)
@@ -101,13 +102,23 @@ export default function Chat({ id }) {
     setTurns((current) => current.map((turn) => (turn.id === turnId ? { ...turn, result: { ...turn.result, ...changes } } : turn)))
   }
 
+  function stop() {
+    const current = active.current
+    if (!current) return
+    api.stopQuestion(current.requestId).catch(() => {})
+    current.controller.abort()
+  }
+
   async function ask(typed) {
     const question = typed || "Chart this data and tell me what stands out."
     const turn = { id: ++nextTurn, question, status: "pending" }
     setTurns((current) => [...current, turn])
     setBusy(true)
+    const requestId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const controller = new AbortController()
+    active.current = { requestId, controller, turnId: turn.id }
     try {
-      const result = await api.ask(id, { question, conversation_id: chatId || undefined, upload_ids: staged.map((item) => item.id) })
+      const result = await api.ask(id, { question, request_id: requestId, conversation_id: chatId || undefined, upload_ids: staged.map((item) => item.id) }, controller.signal)
       update(turn.id, { status: "done", result })
       if (result.uploads) setStaged(result.uploads)
       if (result.conversation_id) {
@@ -116,9 +127,11 @@ export default function Chat({ id }) {
         refreshChats()
       }
     } catch (err) {
-      update(turn.id, { status: "error", error: err.message })
+      if (controller.signal.aborted) update(turn.id, { status: "stopped" })
+      else update(turn.id, { status: "error", error: err.message })
       refreshChats()
     } finally {
+      if (active.current?.controller === controller) active.current = null
       setBusy(false)
     }
   }
@@ -251,7 +264,7 @@ export default function Chat({ id }) {
           </div>
         </div>
 
-        <Composer onSend={ask} busy={busy} staged={staged} error={uploadError} onAttach={attach} onDetach={detach} />
+        <Composer onSend={ask} onStop={stop} busy={busy} staged={staged} error={uploadError} onAttach={attach} onDetach={detach} />
       </div>
 
       {open ? (
@@ -333,7 +346,7 @@ function EmptyState({ source, onPick }) {
   )
 }
 
-function Composer({ onSend, busy, staged, error, onAttach, onDetach }) {
+function Composer({ onSend, onStop, busy, staged, error, onAttach, onDetach }) {
   const [value, setValue] = useState("")
   const box = useRef(null)
   const picker = useRef(null)
@@ -421,9 +434,15 @@ function Composer({ onSend, busy, staged, error, onAttach, onDetach }) {
           onKeyDown={onKeyDown}
           autoFocus
         />
-        <button type="button" className="send" onClick={submit} disabled={(!value.trim() && !staged.length) || busy} aria-label="Send">
-          <Icon name="send" />
-        </button>
+        {busy && onStop ? (
+          <button type="button" className="send stop" onClick={onStop} aria-label="Stop" title="Stop this answer">
+            <Icon name="stop" />
+          </button>
+        ) : (
+          <button type="button" className="send" onClick={submit} disabled={(!value.trim() && !staged.length) || busy} aria-label="Send">
+            <Icon name="send" />
+          </button>
+        )}
       </div>
       <p className="keys">
         <kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line · attach or paste a CSV to query it with your data
@@ -450,6 +469,7 @@ function Turn({ turn, sourceId, active, onOpen, onResult }) {
           </div>
         ) : null}
         {turn.status === "error" ? <p className="banner">{turn.error || "That did not work."}</p> : null}
+        {turn.status === "stopped" ? <p className="stopped-note">Stopped. Nothing from this question was saved.</p> : null}
         {turn.status === "done" ? <Reply result={turn.result} sourceId={sourceId} active={active} onOpen={onOpen} onResult={onResult} /> : null}
       </div>
     </section>

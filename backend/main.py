@@ -13,7 +13,7 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from backend import accesslog, advanced, audit, chats, charts, flow_service, judge, model_settings, model_test, progress, security, service, tools, uploads, warehouse
+from backend import accesslog, advanced, audit, chats, charts, flow_service, judge, model_settings, model_test, progress, security, service, stopping, tools, uploads, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
 from backend.security import oauth, routes as auth_routes
@@ -321,10 +321,20 @@ def build_query(ref: str, payload: dict) -> dict:
 @app.post("/api/data-sources/{ref}/ask")
 def ask(ref: str, payload: dict) -> dict:
     source = "ui" if payload.get("source") == "ui" else "api"
-    return _call(lambda: service.ask(
-        ref, str(payload.get("question") or ""), source, str(payload.get("conversation_id") or ""),
-        payload.get("upload_ids") or [], payload.get("files") or [],
-    ))
+    def answer():
+        with stopping.watch(str(payload.get("request_id") or "")):
+            return service.ask(
+                ref, str(payload.get("question") or ""), source, str(payload.get("conversation_id") or ""),
+                payload.get("upload_ids") or [], payload.get("files") or [],
+            )
+
+    return _call(answer)
+
+
+@app.post("/api/questions/{request_id}/stop")
+def stop_question(request_id: str) -> dict:
+    """Stop a question asked with this `request_id`. Nothing of it is saved to the chat."""
+    return stopping.stop(request_id)
 
 
 @app.post("/api/uploads")

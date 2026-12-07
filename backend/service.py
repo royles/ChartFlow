@@ -12,7 +12,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, model_settings, planner, security, sql_guard, starters, uploads, warehouse
+from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, model_settings, planner, security, sql_guard, starters, stopping, uploads, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import max_rows, query_timeout
 
@@ -448,8 +448,10 @@ def ask(
             lambda sql, limit: _execute(source, sql, limit, staged), describe, max(1, advanced.get("agent_steps")),
         )
     except BadRequest as exc:
+        stopping.check()
         _record_failure(source, question, source_kind, conversation_id, str(exc), cfg)
         raise
+    stopping.check()
     out = agent["result"]
     if out.pop("lenient", False):
         agent["assumptions"] = [*agent["assumptions"], "Some values could not be read as dates or numbers, so they are left blank rather than stopping the query."]
@@ -472,6 +474,7 @@ def ask(
         log.warning("Could not write the explanation: %s", exc)
         narrative = plan["description"]
         steps.append({"type": "interpret", "error": str(exc)[:200]})
+    stopping.check()
     if agent["assumptions"]:
         narrative += "\n\nAssumptions: " + "; ".join(agent["assumptions"])
 

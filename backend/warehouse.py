@@ -25,7 +25,7 @@ import re
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import URL, Engine
 
-from backend import dialects, probe, security
+from backend import dialects, probe, security, stopping
 from backend.datashape import column_dtype, jsonable
 from backend.errors import BadRequest
 from backend.settings import data_dir
@@ -390,8 +390,8 @@ def run(source: dict, sql: str, max_rows: int, timeout: int = 0) -> dict:
     holder: dict = {}
     future = _pool.submit(_execute, engine, sql, max_rows, holder)
     try:
-        out = future.result(timeout=timeout or None)
-    except FutureTimeout:
+        out = stopping.wait(future, timeout or None)
+    except (FutureTimeout, stopping.Stopped) as exc:
         cursor = holder.get("cursor")
         for name in ("cancel", "cancel_operation"):
             action = getattr(cursor, name, None)
@@ -401,6 +401,8 @@ def run(source: dict, sql: str, max_rows: int, timeout: int = 0) -> dict:
                 except Exception:
                     pass
                 break
+        if isinstance(exc, stopping.Stopped):
+            raise
         raise BadRequest(f"The query ran for more than {timeout} seconds and was cancelled. Aggregate or filter it further.") from None
     except BadRequest:
         raise
