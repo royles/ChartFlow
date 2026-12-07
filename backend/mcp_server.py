@@ -9,6 +9,7 @@ import json
 import os
 
 from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
 from backend import advanced, flow_service, tools
@@ -62,7 +63,7 @@ def _guard(func):
     try:
         return _content(func())
     except (BadRequest, Forbidden, NotFound) as exc:
-        raise ValueError(str(exc)) from exc
+        raise ToolError(str(exc)) from exc
 
 
 @mcp.tool()
