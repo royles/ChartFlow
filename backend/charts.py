@@ -13,6 +13,7 @@ that is also the chart's accessible name.
 """
 
 import copy
+import datetime as dt
 import json
 import re
 
@@ -430,7 +431,68 @@ def _exact_format(column: dict) -> str:
     return ",d" if column.get("dtype") == "integer" else ",.2f"
 
 
+def _date_label_format(values: list) -> str:
+    stamps = [value for value in values if value is not None]
+    if all(value.time() == dt.time() for value in stamps):
+        return "%b %Y" if all(value.day == 1 for value in stamps) else "%d %b %Y"
+    return "%d %b %Y %H:%M"
+
+
+def _date_labels(column_values: list) -> dict:
+    """Readable labels for date values that are shown as categories, such as "Jan 2025", keyed by the original value."""
+    parsed = {}
+    for value in dict.fromkeys(column_values):
+        if value is None:
+            continue
+        try:
+            moment = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return {}
+        parsed[value] = moment
+    if not parsed:
+        return {}
+    pattern = _date_label_format(list(parsed.values()))
+    labels = {value: moment.strftime(pattern) for value, moment in parsed.items()}
+    return labels if len(set(labels.values())) == len(labels) else {}
+
+
 def _build_spec(shape, prof, rows, names, keys, title, description) -> dict:
+    """Vega-Lite turns any field used as a date anywhere in the spec (even a tooltip) into a timestamp, so a date column shown as a
+    category axis or legend would read as 1735689600000. Only the x axis of a line or area chart keeps real dates; the rest become labels."""
+    spec = _build_spec_raw(shape, prof, rows, names, keys, title, description)
+    keep = shape.get("x") if shape["type"] in ("line", "area") else None
+    for column in prof:
+        name = column["name"]
+        if column["role"] != "temporal" or name == keep:
+            continue
+        key = keys[name]
+        labels = _date_labels([row[names.index(name)] for row in rows])
+        if not labels:
+            continue
+        for record in spec.get("data", {}).get("values", []):
+            if record.get(key) in labels:
+                record[key] = labels[record[key]]
+        _relabel(spec, key, labels)
+    return spec
+
+
+def _relabel(node, key: str, labels: dict) -> None:
+    if isinstance(node, dict):
+        if node.get("field") == key:
+            if node.get("type") == "temporal":
+                node["type"] = "nominal"
+            if isinstance(node.get("sort"), list):
+                node["sort"] = [labels.get(item, item) for item in node["sort"]]
+            elif node.get("sort") == "ascending" and node.get("type") in ("nominal", "ordinal"):
+                node["sort"] = [labels[item] for item in sorted(labels)]
+        for child in node.values():
+            _relabel(child, key, labels)
+    elif isinstance(node, list):
+        for child in node:
+            _relabel(child, key, labels)
+
+
+def _build_spec_raw(shape, prof, rows, names, keys, title, description) -> dict:
     kind = shape["type"]
     by_name = {column["name"]: column for column in prof}
     data = [{keys[name]: value for name, value in zip(names, row)} for row in rows]

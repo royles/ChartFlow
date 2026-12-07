@@ -88,3 +88,22 @@ class ChartOrderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DateCategoryLabelTests(unittest.TestCase):
+    ROWS = [[f"2025-{m:02d}-01 00:00:00", region, 10 * m] for m in (3, 1, 2) for region in ("EU", "US")]
+    COLUMNS = cols(("month_date", "datetime"), ("region", "string"), ("units", "integer"))
+
+    def plan(self, kind):
+        return charts.plan_chart(self.COLUMNS, self.ROWS, "units by month and region", {"type": kind, "x": "month_date", "color": "region", "y": ["units"]})
+
+    def test_stacked_bar_shows_month_names_not_timestamps(self):
+        spec = self.plan("stacked_bar")["spec"]
+        self.assertEqual({row["month_date"] for row in spec["data"]["values"]}, {"Jan 2025", "Feb 2025", "Mar 2025"})
+        self.assertEqual(spec["encoding"]["x"]["sort"], ["Jan 2025", "Feb 2025", "Mar 2025"])
+        self.assertNotIn("temporal", str(spec))
+
+    def test_line_chart_keeps_a_real_time_axis(self):
+        spec = self.plan("line")["spec"]
+        self.assertEqual(spec["encoding"]["x"]["type"], "temporal")
+        self.assertIn("2025-01-01 00:00:00", {row["month_date"] for row in spec["data"]["values"]})
