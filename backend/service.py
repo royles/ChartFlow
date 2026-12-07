@@ -1,11 +1,13 @@
 """Everything the app does, in one place. The REST API, the chat and the MCP tools all call these functions.
 
     find_data      which tables hold the answer to a question
+    chart_data     draw data the caller already has, with no data source
     run_query      run guarded SQL and get the rows with a recommended chart
     make_chart     run SQL and draw it as the chart that fits the data
     ask            question to SQL to chart to explanation, using the built-in LLM
 """
 
+import json
 import logging
 import re
 import time
@@ -13,6 +15,7 @@ import uuid
 from datetime import datetime, timezone
 
 from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, model_settings, planner, security, sql_guard, starters, uploads, warehouse
+from backend.datashape import column_dtype, jsonable
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import max_rows, query_timeout
 
@@ -385,6 +388,61 @@ def make_chart(ref: str, sql: str, hint: dict | None = None, question: str = "",
     }
 
 
+_CSV_DTYPES = {"BIGINT": "integer", "DOUBLE": "float", "BOOLEAN": "boolean", "DATE": "date", "TIMESTAMP": "datetime"}
+
+
+def _inline_table(data: str) -> tuple[list[dict], list[list]]:
+    """Columns and rows from data given inline: CSV text, or JSON (a list of objects, or {"columns": [...], "rows": [[...]]})."""
+    text = str(data or "").strip()
+    if not text:
+        raise BadRequest("Pass the data to chart: CSV text with a header row, or JSON rows.")
+    if text[0] in "[{":
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("rows"), list) and isinstance(parsed.get("columns"), list):
+            names = [str(c.get("name") if isinstance(c, dict) else c) for c in parsed["columns"]]
+            records = [list(r) if isinstance(r, (list, tuple)) else [r.get(n) for n in names] for r in parsed["rows"]]
+        elif isinstance(parsed, list) and parsed and all(isinstance(r, dict) for r in parsed):
+            names = list(dict.fromkeys(key for r in parsed for key in r))
+            records = [[r.get(n) for n in names] for r in parsed]
+        elif parsed is not None:
+            raise BadRequest('JSON data must be a list of objects, or {"columns": [...], "rows": [[...]]}.')
+        else:
+            parsed = None
+        if parsed is not None:
+            if not records:
+                raise BadRequest("The data has no rows.")
+            if len(records) > uploads.row_limit():
+                raise BadRequest(f"The data has {len(records):,} rows. The most allowed is {uploads.row_limit():,}.")
+            records = [[jsonable(v) for v in row] for row in records]
+            columns = [{"name": name, "dtype": column_dtype([row[i] for row in records])} for i, name in enumerate(names)]
+            return columns, records
+    parsed = uploads.parse(text, "data")
+    return [{"name": c["label"] or c["name"], "dtype": _CSV_DTYPES.get(c["type"], "string")} for c in parsed["columns"]], parsed["rows"]
+
+
+def chart_data(data: str, hint: dict | None = None, question: str = "", source_kind: str = "api") -> dict:
+    """Draw data the caller already has (pasted, or taken from the conversation) as the chart that fits it. No data source is used."""
+    started = time.monotonic()
+    columns, rows = _inline_table(data)
+    plan = charts.plan_chart(columns, rows, question, hint or {})
+    rows = charts.sort_rows(plan, columns, rows)
+    interaction_id = audit.record({
+        "source": source_kind, "source_id": None, "source_name": "Data provided by the caller", "dialect": "",
+        "question": question or "Chart of the data provided", "mode": "chart", "sql": None, "chart_type": plan["type"],
+        "chart": _chart_public(plan), "columns": columns, "rows": rows, "row_count": len(rows), "truncated": False,
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+        "review": {"checks": judge.accessibility_checks(plan), "llm": None, "status": "none"},
+    })
+    return {
+        "interaction_id": interaction_id, "columns": columns, "rows": rows, "row_count": len(rows),
+        "chart": _chart_public(plan), "accessibility": judge.accessibility_checks(plan),
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+    }
+
+
 def rechart(interaction_id: str, chart_type: str = "auto", hint: dict | None = None) -> dict:
     """Draw a stored answer's data as another chart type, without running the query again."""
     row = audit.get_row(interaction_id)
@@ -421,7 +479,7 @@ def ask(
     base = {"data_source": brief, "question": question, "uploads": [uploads.public(row) for row in staged]}
 
     if not model_settings.llm_enabled(cfg):
-        result = {**base, "mode": "explore", "tables": found["tables"][:5], "joins": found["joins"], "elapsed_ms": _elapsed(started),
+        result = {**base, "mode": "explore", "tables": found["tables"][:5], "joins": found["joins"], "match": found["match"], "match_note": found["match_note"], "elapsed_ms": _elapsed(started),
                   "narrative": "No LLM is set, so I can only point to the data. Set one on the Models page for me to write the query and draw the chart, or pick a table and use the chart builder."}
         if staged:
             result["narrative"] += " Your upload is kept for this chat as " + ", ".join(row["table_name"] for row in staged) + "."

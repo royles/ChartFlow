@@ -61,6 +61,28 @@ class ApiTests(unittest.TestCase):
         found = self.http.post(self.url("/find"), json={"question": "revenue by region"}).json()
         self.assertIn(found["tables"][0]["table"], {"orders", "stores"})
 
+    def test_find_data_says_when_nothing_matches(self):
+        good = self.http.post(self.url("/find"), json={"question": "revenue by region"}).json()
+        self.assertEqual(good["match"], "good")
+        none = self.http.post(self.url("/find"), json={"question": "Chart nurse staffing levels per hospital ward"}).json()
+        self.assertIn(none["match"], ("none", "weak"))
+        self.assertIn("chart_data", none["match_note"])
+
+    def test_chart_data_draws_data_from_the_conversation(self):
+        from backend import tools
+
+        csv_text = "Quarter,Revenue\nQ1 2025,120\nQ2 2025,150\nQ3 2025,170\nQ4 2025,210\n"
+        reply = tools.chart_data(csv_text, question="Revenue by quarter")
+        self.assertEqual(reply.data["row_count"], 4)
+        self.assertEqual(reply.data["rows"][0], ["Q1 2025", 120])
+        self.assertTrue(reply.png.startswith(PNG))
+        self.assertTrue(reply.data["interaction_id"])
+        as_json = tools.chart_data('[{"team": "A", "score": 3}, {"team": "B", "score": 5}]', chart_type="bar")
+        self.assertEqual(as_json.data["chart"]["type"], "bar")
+        self.assertEqual(as_json.data["rows"], [["A", 3], ["B", 5]])
+        with self.assertRaises(Exception):
+            tools.chart_data("")
+
     def test_query_and_chart_choice_follows_data_shape(self):
         out = self.http.post(self.url("/query"), json={"sql": REVENUE_BY_MONTH}).json()
         self.assertEqual(out["chart"]["type"], "line")
