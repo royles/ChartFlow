@@ -61,7 +61,11 @@ export const api = {
   getInteraction: (id) => request(`/api/interactions/${id}`),
   rate: (id, payload) => request(`/api/interactions/${id}/feedback`, json("POST", payload)),
   review: (id) => request(`/api/interactions/${id}/review`, { method: "POST" }),
-  rechart: (id, type) => request(`/api/interactions/${id}/chart?type=${encodeURIComponent(type)}`),
+  rechart: (id, type, options = {}) => {
+    const params = new URLSearchParams({ type })
+    for (const [key, value] of Object.entries(options)) if (value !== undefined && value !== null) params.set(key, String(value))
+    return request(`/api/interactions/${id}/chart?${params}`)
+  },
   audit: (params) => request(`/api/audit?${new URLSearchParams(params)}`),
   getModels: () => request("/api/models"),
   saveModels: (payload) => request("/api/models", json("PUT", payload)),

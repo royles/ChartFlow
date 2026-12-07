@@ -84,6 +84,66 @@ export function TypeChips({ chart, onPick, busy }) {
   )
 }
 
+const SORTS = {
+  category: [["auto", "Default order"], ["value_desc", "Largest first"], ["value_asc", "Smallest first"], ["asc", "A to Z"], ["desc", "Z to A"]],
+  time: [["auto", "Default order"], ["asc", "Oldest first"], ["desc", "Newest first"], ["value_desc", "Largest first"], ["value_asc", "Smallest first"]],
+  value: [["auto", "Low to high"], ["desc", "High to low"]],
+}
+const ERROR_BARS = [["off", "Off"], ["auto", "On"], ["ci", "95% confidence interval"], ["stderr", "Standard error"], ["stdev", "Standard deviation"]]
+const FORECAST = [["0", "Off"], ["auto", "Auto"], ["3", "3 periods"], ["6", "6 periods"], ["12", "12 periods"], ["24", "24 periods"]]
+
+// Sort each axis, add error bars or a forecast. Only the options that fit this chart are offered.
+export function ChartOptions({ chart, onChange, busy }) {
+  if (chart.type === "table" || !chart.spec) return null
+  const options = chart.options || {}
+  const axes = chart.axes || {}
+  const forecast = String(options.forecast ?? "0")
+  const choose = (key) => (event) => onChange({ [key]: event.target.value })
+  const forecastChoices = FORECAST.some(([value]) => value === forecast) ? FORECAST : [...FORECAST, [forecast, `${forecast} periods`]]
+  return (
+    <div className="chart-options" role="group" aria-label="Chart options">
+      {["x", "y"].map((axis) =>
+        axes[axis] ? (
+          <label key={axis}>
+            <span>{axes[axis].title}</span>
+            <select value={options[`sort_${axis}`] || "auto"} onChange={choose(`sort_${axis}`)} disabled={busy}>
+              {SORTS[axes[axis].kind].map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null,
+      )}
+      {chart.can?.error_bars ? (
+        <label>
+          <span>Error bars</span>
+          <select value={options.error_bars || "off"} onChange={choose("error_bars")} disabled={busy}>
+            {ERROR_BARS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {chart.can?.forecast || forecast !== "0" ? (
+        <label>
+          <span>Forecast</span>
+          <select value={forecast} onChange={choose("forecast")} disabled={busy}>
+            {forecastChoices.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+    </div>
+  )
+}
+
 export function ChartBody({ chart, columns, rows }) {
   if (chart.type === "table" || !chart.spec) {
     return <DataTable columns={columns} rows={rows} limit={50} />

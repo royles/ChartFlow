@@ -346,7 +346,7 @@ def _run_leniently(source: dict, sql: str, cap: int) -> dict:
 
 
 def _chart_public(plan: dict) -> dict:
-    return {key: plan[key] for key in ("type", "reason", "notes", "alternatives", "fields", "title", "description", "profile", "spec")}
+    return {key: plan.get(key) for key in ("type", "reason", "notes", "alternatives", "fields", "title", "description", "profile", "spec", "options", "axes", "can", "forecast")}
 
 
 def run_query(ref: str, sql: str, max_rows_: int = 0) -> dict:
@@ -456,6 +456,9 @@ def ask(
     if out.pop("lenient", False):
         agent["assumptions"] = [*agent["assumptions"], "Some values could not be read as dates or numbers, so they are left blank rather than stopping the query."]
     hint = dict(agent["chart"])
+    for key, unset in (("forecast", (0, "0", None, "", False)), ("error_bars", ("off", None, "", False))):
+        if hint.get(key) in unset:
+            hint.pop(key, None)  # the wording of the question decides
     if not _NAMED_CHART.search(question):
         hint.pop("type", None)  # the first chart follows best practice for the data unless the person named a type
     elif charts.normalize_type(hint.get("type")) in ("", "auto", None):

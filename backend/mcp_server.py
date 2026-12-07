@@ -107,7 +107,8 @@ def run_query(data_source: str, sql: str, max_rows: int = 100) -> str:
 
 @mcp.tool()
 def render_chart(
-    data_source: str, sql: str, chart_type: str = "auto", x: str = "", y: str = "", color: str = "", title: str = "", question: str = ""
+    data_source: str, sql: str, chart_type: str = "auto", x: str = "", y: str = "", color: str = "", title: str = "", question: str = "",
+    sort_x: str = "auto", sort_y: str = "auto", error_bars: str = "off", forecast: str = "0",
 ):
     """Run a SELECT and draw it as the chart that fits the data. Returns a PNG image, the Vega-Lite spec and accessibility checks.
     Always show the image to the user inline; the Vega-Lite spec can be drawn as an interactive chart.
@@ -116,8 +117,13 @@ def render_chart(
     category column to split into series. chart_type is auto, bar, grouped_bar, stacked_bar, line, area, scatter, donut,
     heatmap, histogram, kpi or table; it is used only when it fits the data, otherwise the reason is returned and the
     best-fitting chart is drawn. x, y and color name result columns. question helps choose the chart.
+
+    sort_x / sort_y: auto, asc, desc, value_desc or value_asc. error_bars: off, auto, ci, stderr or stdev; they use a standard
+    deviation / standard error column or lower and upper columns when the SQL returns them, otherwise one row per observation.
+    forecast: 0 (off), auto, or a number of periods ahead, for a measure over evenly spaced dates; drawn with 80% and 95% intervals.
     """
-    return _guard(lambda: tools.render_chart(data_source, sql, chart_type, x, y, color, title, question))
+    return _guard(lambda: tools.render_chart(data_source, sql, chart_type, x, y, color, title, question,
+                                             sort_x=sort_x, sort_y=sort_y, error_bars=error_bars, forecast=forecast))
 
 
 @mcp.tool()

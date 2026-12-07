@@ -382,8 +382,12 @@ def review(interaction_id: str) -> dict:
 
 
 @app.get("/api/interactions/{interaction_id}/chart")
-def rechart(interaction_id: str, type: str = "auto", x: str = "", y: str = "", color: str = "") -> dict:
-    return _call(lambda: service.rechart(interaction_id, type, {"x": x, "y": y, "color": color}))
+def rechart(interaction_id: str, type: str = "auto", x: str = "", y: str = "", color: str = "", sort_x: str = "auto", sort_y: str = "auto",
+            error_bars: str = "off", forecast: str = "0") -> dict:
+    """Redraw a stored answer. sort_x / sort_y: auto, asc, desc, value_desc or value_asc. error_bars: off, auto, ci, stderr or stdev.
+    forecast: 0 (off), auto, or a number of periods ahead."""
+    options = {"sort_x": sort_x, "sort_y": sort_y, "error_bars": error_bars, "forecast": forecast}
+    return _call(lambda: service.rechart(interaction_id, type, {"x": x, "y": y, "color": color, **options}))
 
 
 @app.get("/api/interactions/{interaction_id}/image.{ext}")

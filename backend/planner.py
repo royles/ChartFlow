@@ -34,7 +34,7 @@ Question: {question}
 Reply with ONE JSON object and nothing else. Choose an action:
 {{"action": "describe", "tables": ["schema.table"]}}  read other tables listed above that you have not seen in detail
 {{"action": "sql", "purpose": "why", "sql": "SELECT ..."}}  run an exploratory query, e.g. distinct values of a column or a date range. At most {preview} rows come back.
-{{"action": "final", "sql": "SELECT ...", "chart": {{"type": "auto", "x": null, "y": null, "color": null, "title": "short title"}}, "assumptions": ["..."]}}  the query to chart
+{{"action": "final", "sql": "SELECT ...", "chart": {{"type": "auto", "x": null, "y": null, "color": null, "title": "short title", "forecast": 0, "error_bars": "off"}}, "assumptions": ["..."]}}  the query to chart
 
 Rules for the final query:
 - One read-only SELECT (a WITH clause is fine) using only the tables above, in the SQL dialect above.
@@ -43,6 +43,8 @@ Rules for the final query:
 - For a time series, truncate dates to the grain asked for (or month if unspecified) and ORDER BY the date itself, never by a text label (a label like 2024-Q3 or 'Mar 2024' sorts wrongly as text). Prefer returning a real date (date_trunc) over a formatted label.
 - For rankings, ORDER BY the measure DESC and LIMIT 10 unless the question says otherwise.
 - If a filter value is uncertain (spelling, case), check it with an exploratory query first.
+- For a forecast or prediction, return the history as one row per evenly spaced date (no future rows; the app forecasts) and set chart.forecast to the number of periods asked for, or "auto".
+- For error bars or uncertainty, also return the spread: a standard deviation (stddev_samp AS x_sd) or standard error column, or lower and upper columns; set chart.error_bars to "auto".
 - Leave chart.type as "auto" unless the question names a chart type (bar, line, pie, scatter, heatmap, table...). The app picks the best chart for the data it gets back.
 - Use only real data. Never invent, estimate or type in values: no VALUES lists, no literal numbers or strings as output columns, no made-up rows. Every output column must be a table column or an aggregate or expression of table columns.
 - Keep each column's own name. Never alias a column as the name of a different column (do not return email AS vin). Join only on columns that hold the same kind of value (id to id, not id to a name or email), and aggregate SUM or AVG only over numeric columns.

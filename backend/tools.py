@@ -95,10 +95,11 @@ def run_query(data_source: str, sql: str, max_rows: int = 100, source: str = "mc
 
 def render_chart(
     data_source: str, sql: str, chart_type: str = "auto", x: str = "", y: str = "", color: str = "", title: str = "",
-    question: str = "", source: str = "mcp",
+    question: str = "", source: str = "mcp", sort_x: str = "auto", sort_y: str = "auto", error_bars: str = "off", forecast: str = "0",
 ) -> Reply:
     """Run SQL and draw it as the chart that fits the data. chart_type is used only if it fits the data shape."""
-    hint = {"type": chart_type or "auto", "x": x, "y": y, "color": color, "title": title}
+    hint = {"type": chart_type or "auto", "x": x, "y": y, "color": color, "title": title,
+            "sort_x": sort_x, "sort_y": sort_y, "error_bars": error_bars, "forecast": forecast}
     out = service.make_chart(data_source, sql, hint, question, source)
     summary, png = _chart_reply(out["chart"], out["row_count"])
     rows, cut = _trim_rows(out["rows"])

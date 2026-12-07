@@ -17,6 +17,7 @@ import datetime as dt
 import json
 import re
 
+from backend import chart_options
 from backend.datashape import period_key, profile, safe_keys
 
 MAX_CATEGORIES = 20  # categories on one axis before the rest are dropped
@@ -106,6 +107,15 @@ def plan_chart(columns: list[dict], rows: list[list], question: str = "", hint: 
                 f"{pretty(shape['type']).lower()} chart is shown."
             )
     _apply_field_hint(shape, hint, names, prof)
+    options = chart_options.clean(hint, question)
+    by_column = {c["name"]: c for c in prof}
+    if options["forecast"] and shape["type"] not in ("line", "area") and chart_options.can_forecast(shape, by_column) and "line" in shape["alternatives"]:
+        shape = _retype(shape, "line", prof, rows, question)
+        _apply_field_hint(shape, {k: v for k, v in hint.items() if k != "type"}, names, prof)
+        shape["reason"] = "Line chart, so the forecast can carry on from the history."
+    if options["error_bars"] != "off":
+        chart_options.drop_error_measures(shape)
+    shape["options"] = options
 
     title = str(hint.get("title") or "").strip() or _default_title(shape)
     keys = dict(zip(names, safe_keys(names)))
@@ -124,6 +134,11 @@ def plan_chart(columns: list[dict], rows: list[list], question: str = "", hint: 
         "profile": prof,
         "rows_drawn": len(data_rows),
         "spec": spec,
+        "options": options,
+        "axes": chart_options.axes(spec),
+        "can": {"forecast": chart_options.can_forecast(shape, by_column) and (shape["type"] in ("line", "area") or "line" in shape["alternatives"]),
+                "error_bars": chart_options.can_error_bars(shape)},
+        "forecast": shape.get("forecast"),
     }
 
 
@@ -460,6 +475,15 @@ def _build_spec(shape, prof, rows, names, keys, title, description) -> dict:
     """Vega-Lite turns any field used as a date anywhere in the spec (even a tooltip) into a timestamp, so a date column shown as a
     category axis or legend would read as 1735689600000. Only the x axis of a line or area chart keeps real dates; the rest become labels."""
     spec = _build_spec_raw(shape, prof, rows, names, keys, title, description)
+    options = shape.get("options") or {}
+    by_name = {column["name"]: column for column in prof}
+    made = chart_options.apply_forecast(spec, shape, by_name, rows, names, keys, options.get("forecast"), shape["notes"])
+    if made:
+        spec, shape["forecast"] = made["spec"], made["info"]
+        if options.get("error_bars", "off") != "off":
+            shape["notes"].append("Error bars are not drawn with a forecast; the forecast bands show its uncertainty.")
+    else:
+        chart_options.apply_error_bars(spec, shape, by_name, prof, rows, names, keys, options.get("error_bars", "off"), shape["notes"])
     keep = shape.get("x") if shape["type"] in ("line", "area") else None
     for column in prof:
         name = column["name"]
@@ -473,6 +497,7 @@ def _build_spec(shape, prof, rows, names, keys, title, description) -> dict:
             if record.get(key) in labels:
                 record[key] = labels[record[key]]
         _relabel(spec, key, labels)
+    chart_options.apply_sort(spec, options)
     return spec
 
 

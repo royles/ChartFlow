@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { api } from "../api"
-import { CardTitle, ChartBody, DataTable, Feedback, ReviewBadges, ReviewDetails, TypeChips } from "../chart-card"
+import { CardTitle, ChartBody, ChartOptions, DataTable, Feedback, ReviewBadges, ReviewDetails, TypeChips } from "../chart-card"
 import { Icon } from "../components"
 
 let nextTurn = 0
@@ -487,11 +487,13 @@ function Reply({ result, sourceId, active, onOpen, onResult }) {
     return <Explore result={result} sourceId={sourceId} />
   }
 
-  async function pick(type) {
+  async function pick(type, changes = {}) {
     setSwitching(true)
     setError("")
     try {
-      const next = await api.rechart(id, type)
+      const fields = result.chart.fields || {}
+      const same = type === result.chart.type ? { x: fields.x, y: Array.isArray(fields.y) ? fields.y[0] : fields.y, color: fields.color } : {}
+      const next = await api.rechart(id, type, { ...same, ...result.chart.options, ...changes })
       const { accessibility, ...chart } = next
       onResult({ chart, review: result.review ? { ...result.review, checks: accessibility } : result.review, chart_type: chart.type })
     } catch (err) {
@@ -509,6 +511,7 @@ function Reply({ result, sourceId, active, onOpen, onResult }) {
           <CardTitle chart={chart} />
           <TypeChips chart={chart} onPick={pick} busy={switching} />
         </header>
+        <ChartOptions chart={chart} busy={switching} onChange={(changes) => pick(chart.type, changes)} />
         {error ? <p className="banner">{error}</p> : null}
         <ChartBody chart={chart} columns={result.columns} rows={result.rows} />
         <p className="prov">
