@@ -42,6 +42,7 @@ Endpoint: `/mcp` (Streamable HTTP) on the application URL. An external LLM does 
 | `list_data_sources` | Connections and their dialect |
 | `describe_data_source` | Tables, columns, join keys, dialect rules |
 | `find_data` | Tables and columns that match a question |
+| `chart_data` | Draw data the agent already has (CSV or JSON from the conversation) with no data source. `find_data` reports `match` (good, weak, none) so an agent knows when a source does not hold the answer and should use this instead |
 | `explore_table` | Rows of a table, or the values and range of a column |
 | `run_query` | Run one read-only SELECT, with the recommended chart |
 | `render_chart` | Run SQL and return the fitted chart as a PNG, a Vega-Lite spec and accessibility checks. The reply tells the agent to show the image inline |

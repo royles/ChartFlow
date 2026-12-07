@@ -63,6 +63,20 @@ def find_data(data_source: str, question: str, limit: int = 6, source: str = "mc
     return Reply(service.find_data(data_source, question, limit))
 
 
+def chart_data(
+    data: str, chart_type: str = "auto", x: str = "", y: str = "", color: str = "", title: str = "", question: str = "", source: str = "mcp"
+) -> Reply:
+    """Draw data the caller already has (from the question or the conversation) as the chart that fits it. Uses no data source."""
+    hint = {"type": chart_type or "auto", "x": x, "y": y, "color": color, "title": title}
+    out = service.chart_data(data, hint, question, source)
+    summary, png = _chart_reply(out["chart"], out["row_count"])
+    rows, cut = _trim_rows(out["rows"])
+    return Reply({
+        "interaction_id": out["interaction_id"], "row_count": out["row_count"], "columns": out["columns"], "rows": rows[:50],
+        "chart": summary, "accessibility": out["accessibility"],
+    }, png)
+
+
 def explore_table(data_source: str, table: str, column: str = "", rows: int = 10, source: str = "mcp") -> Reply:
     """Look at a table's rows, or at the common values and range of one column."""
     src = service.resolve(data_source)
@@ -115,6 +129,7 @@ def ask_for_chart(data_source: str, question: str, csv: str = "", source: str = 
     if out["mode"] != "llm":
         return Reply({
             "mode": out["mode"], "interaction_id": out.get("interaction_id"), "message": out["narrative"],
+            "match": out.get("match"), "match_note": out.get("match_note"),
             "suggested_tables": [{"table": t.get("qualified") or t["table"], "columns": [c["name"] for c in t["columns"]], "score": t["score"]} for t in out["tables"]],
         })
     summary, png = _chart_reply(out["chart"], out["row_count"])
@@ -143,9 +158,14 @@ CATALOG = [
     {"name": "list_data_sources", "description": "List the warehouse connections you can use (your own and public ones) and their SQL dialect.", "params": [], "fn": list_data_sources},
     {"name": "describe_data_source", "description": "Tables, columns, join keys and the SQL dialect rules for one data source. Read this before writing SQL.",
      "params": [{"name": "data_source", "type": "string", "required": True, "help": "Id or unique name"}], "fn": describe_data_source},
-    {"name": "find_data", "description": "Find the tables and columns that look relevant to a question.",
+    {"name": "find_data", "description": "Find the tables and columns that look relevant to a question. The reply's match field says none, weak or good; on none or weak, do not chart the tables.",
      "params": [{"name": "data_source", "type": "string", "required": True}, {"name": "question", "type": "string", "required": True},
                 {"name": "limit", "type": "integer", "default": 6}], "fn": find_data},
+    {"name": "chart_data", "description": "Draw data you already have (CSV or JSON from the question or conversation) as the chart that fits it. No data source needed.",
+     "params": [{"name": "data", "type": "text", "required": True, "help": "CSV with a header row, or JSON rows"},
+                {"name": "chart_type", "type": "string", "default": "auto", "help": "auto, bar, grouped_bar, stacked_bar, line, area, scatter, donut, heatmap, histogram, kpi, table"},
+                {"name": "x", "type": "string"}, {"name": "y", "type": "string"}, {"name": "color", "type": "string"},
+                {"name": "title", "type": "string"}, {"name": "question", "type": "string", "help": "The question this answers; helps choose the chart"}], "fn": chart_data},
     {"name": "explore_table", "description": "Look at rows of a table, or the common values and range of one column.",
      "params": [{"name": "data_source", "type": "string", "required": True}, {"name": "table", "type": "string", "required": True, "help": "schema.table or table"},
                 {"name": "column", "type": "string", "help": "Optional: a column to profile"}, {"name": "rows", "type": "integer", "default": 10}], "fn": explore_table},

@@ -17,11 +17,16 @@ from backend.errors import BadRequest, Forbidden, NotFound
 mcp = MCPServer(
     "ChartFlow",
     instructions=(
-        "ChartFlow draws charts from a data warehouse. To answer a data question: call list_data_sources, then "
-        "describe_data_source to read the tables, columns and the SQL dialect rules (Trino or Impala). Look at values with "
-        "explore_table if you need to. Write one read-only SELECT that returns one row per point to plot, then call "
-        "render_chart. It picks the chart that fits the data and returns a PNG, the Vega-Lite spec and accessibility checks. "
-        "ask_for_chart does the whole job with the app's own LLM, if one is set."
+        "ChartFlow draws charts. FIRST decide where the data is. If the user's message or the conversation already holds the "
+        "data to plot (a pasted table, CSV, JSON, or numbers in the text or an attached file), call chart_data with it. Do not "
+        "look in a data source and do not substitute sample or demo data. Only when the user asks about data that lives in a "
+        "warehouse: call list_data_sources, then find_data on the likely source and read its `match` field. If match is none "
+        "or weak, the source does not hold the answer: use data from the context if there is any, otherwise tell the user "
+        "and ask; never chart an unrelated table. If match is good, call describe_data_source to read the tables, columns and "
+        "SQL dialect rules (Trino or Impala), look at values with explore_table if needed, write one read-only SELECT that "
+        "returns one row per point to plot, then call render_chart. Both chart tools pick the chart that fits the data and "
+        "return a PNG, the Vega-Lite spec and accessibility checks. ask_for_chart does the whole warehouse job with the "
+        "app's own LLM, if one is set."
     ),
 )
 
@@ -67,7 +72,11 @@ def _guard(func):
 
 @mcp.tool()
 def list_data_sources() -> str:
-    """List the data sources (warehouse connections) you can use, your own and public ones, with their SQL dialect: trino or impala."""
+    """List the data sources (warehouse connections) you can use, your own and public ones, with their SQL dialect: trino or impala.
+
+    Use this only when the question is about warehouse data. If the data to chart is already in the user's message or the
+    conversation, call chart_data instead; the sample data source is not an answer to a question about other data.
+    """
     return _guard(lambda: tools.list_data_sources())
 
 
@@ -82,8 +91,27 @@ def describe_data_source(data_source: str) -> str:
 
 @mcp.tool()
 def find_data(data_source: str, question: str, limit: int = 6) -> str:
-    """Find the tables and columns that look relevant to a plain-English question, best first."""
+    """Find the tables and columns that look relevant to a plain-English question, best first.
+
+    Check `match` in the reply: good, weak or none. On weak or none the data source does not hold the answer, so do not
+    chart its tables; use chart_data with data from the conversation, or tell the user.
+    """
     return _guard(lambda: tools.find_data(data_source, question, limit))
+
+
+@mcp.tool()
+def chart_data(data: str, chart_type: str = "auto", x: str = "", y: str = "", color: str = "", title: str = "", question: str = ""):
+    """Draw data you already have as the chart that fits it, with no data source. Use this when the user's message or the
+    conversation contains the data (a pasted table, CSV, JSON, or figures in the text): put the values into `data` and call it.
+    Returns a PNG image, the Vega-Lite spec and accessibility checks. Always show the image to the user inline.
+
+    data: CSV text with a header row, or JSON: a list of objects, or {"columns": [...], "rows": [[...]]}. One row per point to plot:
+    a time or category column, then the measure(s), and at most one more category column to split into series. Use the
+    user's values exactly as given; never invent or fill in numbers.
+    chart_type is auto, bar, grouped_bar, stacked_bar, line, area, scatter, donut, heatmap, histogram, kpi or table; it is used
+    only when it fits the data. x, y and color name columns. question helps choose the chart.
+    """
+    return _guard(lambda: tools.chart_data(data, chart_type, x, y, color, title, question))
 
 
 @mcp.tool()
@@ -122,6 +150,8 @@ def render_chart(
 @mcp.tool()
 def ask_for_chart(data_source: str, question: str, csv: str = ""):
     """Ask in plain English. The app's own LLM finds the data, writes the SQL, draws the chart and explains it.
+
+    Use this only for questions about warehouse data. If the data is already in the conversation, call chart_data instead.
 
     Returns a PNG image (show it to the user inline), the explanation, the SQL and an interaction_id. When no LLM is set in the app, it returns the tables
     that look relevant instead; then use describe_data_source, run_query and render_chart yourself.

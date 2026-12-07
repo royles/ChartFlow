@@ -170,42 +170,71 @@ def find(source: dict, question: str, limit: int = 6) -> dict:
     tables = tables_of(source["id"], included_only=True)
     wanted = tokens(question)
     expanded: dict[str, float] = {}
+    origin: dict[str, set[str]] = {}
     for word in wanted:
         expanded[word] = max(expanded.get(word, 0), 1.0)
+        origin.setdefault(word, set()).add(word)
         for synonym in _SYNONYMS.get(word, []):
             expanded[_stem(synonym)] = max(expanded.get(_stem(synonym), 0), 0.5)
+            origin.setdefault(_stem(synonym), set()).add(word)
 
     scored = []
     for row in tables:
         name_tokens = set(tokens(row["table_name"]))
         description_tokens = set(tokens(row["description"]))
         score, matched = 0.0, []
+        covered: set[str] = set()
         for column in row["columns"] or []:
             column_tokens = set(tokens(column["name"])) | set(tokens(column.get("comment", "")))
             hit = sum(weight for word, weight in expanded.items() if word in column_tokens)
+            for word in expanded:
+                if word in column_tokens:
+                    covered |= origin[word]
             if hit:
                 score += 2.0 * hit
                 matched.append(column["name"])
         for word, weight in expanded.items():
             if word in name_tokens:
                 score += 3.0 * weight
+                covered |= origin[word]
             if word in description_tokens:
                 score += 1.5 * weight
+                covered |= origin[word]
         sample_words: set[str] = set()
         for record in row["sample"] or []:
             for value in record.values():
                 if isinstance(value, str):
                     sample_words.update(tokens(value))
         score += sum(1.0 * weight for word, weight in expanded.items() if word in sample_words)
-        scored.append((score, row, matched))
+        scored.append((score, row, matched, len(covered)))
     scored.sort(key=lambda item: (-item[0], item[1]["table_name"]))
     out = []
-    for score, row, matched in scored[: max(1, int(limit))]:
+    for score, row, matched, covered in scored[: max(1, int(limit))]:
         item = public_table(row, source)
         item["score"] = round(score, 2)
         item["matched_columns"] = matched
+        item["coverage"] = round(covered / len(set(wanted)), 2) if wanted else 0.0
         out.append(item)
-    return {"tables": out, "joins": _joins(out), "matched": bool(wanted) and any(item["score"] > 0 for item in out)}
+    best = max((item["coverage"] for item in out), default=0.0)
+    match = "none" if best == 0 else "weak" if best < WEAK_COVERAGE else "good"
+    return {
+        "tables": out, "joins": _joins(out), "matched": bool(wanted) and any(item["score"] > 0 for item in out),
+        "match": match, "match_note": _match_note(match),
+    }
+
+
+WEAK_COVERAGE = 0.5  # share of the question's key words a table must account for to count as a good match
+
+
+def _match_note(match: str) -> str:
+    if match == "good":
+        return "At least one table covers most of the question."
+    return (
+        ("No table matches the question. " if match == "none" else "Only a weak match: few of the question's words appear in any table. ")
+        + "Do not chart these tables just because they exist. If the question or the conversation already contains the data "
+        "(numbers, a table, a list of values), call chart_data with it instead. Otherwise tell the user the data source "
+        "does not hold this data and ask what to use."
+    )
 
 
 def _joins(tables: list[dict]) -> list[dict]:

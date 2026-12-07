@@ -42,7 +42,7 @@ def manifest() -> dict:
         "provides": [
             {"capability": "data.explore", "via": "mcp", "tools": ["list_data_sources", "describe_data_source", "find_data", "explore_table"]},
             {"capability": "data.query", "via": "mcp", "tools": ["run_query"]},
-            {"capability": "chart.render", "via": "mcp", "tools": ["render_chart", "ask_for_chart"]},
+            {"capability": "chart.render", "via": "mcp", "tools": ["render_chart", "chart_data", "ask_for_chart"]},
             {"capability": "feedback.rate", "via": "mcp", "tools": ["rate_chart", "review_chart"]},
         ],
         "consumes": [
