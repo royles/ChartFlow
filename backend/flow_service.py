@@ -31,6 +31,7 @@ _TOKENS = {"create": "POST /api/auth/tokens", "list": "GET /api/auth/tokens", "r
 
 
 def manifest() -> dict:
+    """`ui` gives paths on this app's own URL where people can see each thing, so a hub can link straight to it."""
     return {
         "spec": SPEC,
         "name": "ChartFlow",
@@ -53,6 +54,10 @@ def manifest() -> dict:
             {"kind": "data_source", "label": "Data sources", "list": "GET /api/data-sources", "key": "data_sources"},
         ],
         "constraints": {},
+        "ui": {
+            "home": "/", "models": "/#/models", "peers": "/#/agents", "mcp": "/#/agents", "access": "/#/access",
+            "resources": {"data_source": "/#/ds/{id}"},
+        },
         "auth": security.enabled(),
     }
 
