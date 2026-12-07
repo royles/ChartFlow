@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { api } from "../api"
+import Peers from "../Peers"
 import { Field } from "../components"
 
 export default function Agents() {
@@ -67,6 +68,7 @@ export default function Agents() {
           </section>
         </>
       ) : null}
+      <Peers />
     </main>
   )
 }

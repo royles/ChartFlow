@@ -31,6 +31,7 @@ const json = (method, payload) => ({ method, body: JSON.stringify(payload ?? {})
 const ds = (id) => `/api/data-sources/${encodeURIComponent(id)}`
 
 export const api = {
+  peers: () => request("/api/peers"),
   kinds: () => request("/api/kinds"),
   listSources: () => request("/api/data-sources"),
   getSource: (id) => request(ds(id)),
