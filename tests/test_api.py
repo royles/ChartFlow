@@ -265,6 +265,36 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(json.loads(drawn.content[1].text)["chart"]["type"], "line")
         self.assertTrue(refused.is_error)
 
+    def test_mcp_apps_hosts_get_an_interactive_chart_and_no_png(self):
+        from mcp import Client
+        from mcp.client import advertise
+        from mcp.client.streamable_http import streamable_http_client
+        from mcp.server.apps import APP_MIME_TYPE, EXTENSION_ID
+
+        async def run():
+            ui = advertise(EXTENSION_ID, {"mimeTypes": [APP_MIME_TYPE]})
+            async with Client(streamable_http_client(f"{self.app.url}/mcp"), extensions=[ui]) as client:
+                listed = {tool.name: tool for tool in (await client.list_tools()).tools}
+                drawn = await client.call_tool("render_chart", {"data_source": self.source, "sql": REVENUE_BY_MONTH})
+                page = await client.read_resource(listed["render_chart"].meta["ui"]["resourceUri"])
+                return listed, drawn, page
+
+        listed, drawn, page = asyncio.run(run())
+        self.assertEqual(listed["render_chart"].meta["ui"]["resourceUri"], "ui://chartflow/chart.html")
+        self.assertEqual(listed["ask_for_chart"].meta["ui"]["resourceUri"], "ui://chartflow/chart.html")
+        self.assertEqual([item.type for item in drawn.content], ["text"])
+        summary = json.loads(drawn.content[0].text)["chart"]
+        self.assertNotIn("vega_lite_spec", summary)
+        self.assertIn("interactive", summary["display"])
+        chart = drawn.structured_content["chart"]
+        self.assertEqual(chart["type"], "line")
+        self.assertGreaterEqual(len(chart["spec"]["data"]["values"]), 12)
+        html = page.contents[0]
+        self.assertEqual(html.mime_type, APP_MIME_TYPE)
+        self.assertIn("default-src 'none'", html.text)
+        self.assertIn("ui/initialize", html.text)
+        self.assertNotRegex(html.text, r"<script[^>]+src=")
+
 
 if __name__ == "__main__":
     unittest.main()

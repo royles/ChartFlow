@@ -14,26 +14,33 @@ ROWS_IN_REPLY = 200  # rows returned to the agent; the chart still uses all of t
 
 
 class Reply:
-    """A tool result: JSON-friendly data, and optionally a PNG of the chart."""
+    """A tool result: JSON-friendly data, and optionally the chart, with its PNG drawn only when asked for."""
 
-    def __init__(self, data: dict, png: bytes | None = None):
+    def __init__(self, data: dict, png: bytes | None = None, chart: dict | None = None):
         self.data = data
-        self.png = png
+        self.chart = chart
+        self._png = png
+        self._drawn = png is not None or chart is None
+
+    @property
+    def png(self) -> bytes | None:
+        if not self._drawn:
+            self._drawn = True
+            try:
+                self._png = charts.render_png(self.chart["spec"]) if self.chart.get("spec") is not None else None
+            except Exception:  # an image is a convenience; the spec and rows are still returned
+                self._png = None
+        return self._png
 
 
 def _trim_rows(rows: list[list]) -> tuple[list[list], bool]:
     return rows[:ROWS_IN_REPLY], len(rows) > ROWS_IN_REPLY
 
 
-def _chart_reply(chart: dict, row_count: int) -> tuple[dict, bytes | None]:
-    """The chart summary for an agent, and its PNG. Large data is left out of the spec to keep replies small."""
+def _chart_reply(chart: dict, row_count: int) -> dict:
+    """The chart summary for an agent. Large data is left out of the spec to keep replies small."""
     spec = chart.get("spec")
-    png = None
     if spec is not None:
-        try:
-            png = charts.render_png(spec)
-        except Exception:  # an image is a convenience; the spec and rows are still returned
-            png = None
         spec = copy.deepcopy(spec)
         values = (spec.get("data") or {}).get("values") or []
         if len(values) > 300:
@@ -44,7 +51,18 @@ def _chart_reply(chart: dict, row_count: int) -> tuple[dict, bytes | None]:
         "The chart is attached as a PNG image: show it to the user in your reply, and give the numbers as a short table only as "
         "well, never instead. For an interactive chart, draw vega_lite_spec in a canvas or any Vega-Lite renderer."
     )
-    return summary, png
+    return summary
+
+
+INTERACTIVE_NOTE = (
+    "The user is already shown this chart as an interactive chart, so do not draw it again or link to an image of it. "
+    "Refer to it in your reply and give the key numbers in words or a short table."
+)
+
+
+def app_chart(chart: dict) -> dict:
+    """What the interactive chart view needs: the full spec and the words around it."""
+    return {key: chart.get(key) for key in ("type", "title", "description", "notes", "spec")}
 
 
 def list_data_sources(source: str = "mcp") -> Reply:
@@ -101,13 +119,13 @@ def render_chart(
     hint = {"type": chart_type or "auto", "x": x, "y": y, "color": color, "title": title,
             "sort_x": sort_x, "sort_y": sort_y, "error_bars": error_bars, "forecast": forecast}
     out = service.make_chart(data_source, sql, hint, question, source)
-    summary, png = _chart_reply(out["chart"], out["row_count"])
+    summary = _chart_reply(out["chart"], out["row_count"])
     rows, cut = _trim_rows(out["rows"])
     return Reply({
         "interaction_id": out["interaction_id"], "sql": out["sql"], "row_count": out["row_count"], "truncated": out["truncated"],
         "columns": out["columns"], "rows": rows[:50], "chart": summary,
         "accessibility": out["accessibility"],
-    }, png)
+    }, chart=out["chart"])
 
 
 def ask_for_chart(data_source: str, question: str, csv: str = "", source: str = "mcp") -> Reply:
@@ -118,14 +136,14 @@ def ask_for_chart(data_source: str, question: str, csv: str = "", source: str = 
             "mode": out["mode"], "interaction_id": out.get("interaction_id"), "message": out["narrative"],
             "suggested_tables": [{"table": t.get("qualified") or t["table"], "columns": [c["name"] for c in t["columns"]], "score": t["score"]} for t in out["tables"]],
         })
-    summary, png = _chart_reply(out["chart"], out["row_count"])
+    summary = _chart_reply(out["chart"], out["row_count"])
     rows, cut = _trim_rows(out["rows"])
     return Reply({
         "mode": "llm", "interaction_id": out["interaction_id"], "narrative": out["narrative"], "sql": out["sql"],
         "assumptions": out["assumptions"], "row_count": out["row_count"], "truncated": out["truncated"], "columns": out["columns"],
         "rows": rows[:50], "chart": summary, "accessibility": (out["review"] or {}).get("checks"),
         "review": "pending: call review_chart for the judge's verdict" if out["reviewing"] else "not requested",
-    }, png)
+    }, chart=out["chart"])
 
 
 def review_chart(interaction_id: str, source: str = "mcp") -> Reply:

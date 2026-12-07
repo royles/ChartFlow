@@ -8,12 +8,57 @@ on the FastAPI application (Streamable HTTP), on the same port as the UI.
 import json
 import os
 
-from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.apps import Apps, ResourceCsp, client_supports_apps
+from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import CallToolResult, TextContent
 
-from backend import advanced, flow_service, tools
+from backend import advanced, flow_service, mcp_app, tools
 from backend.errors import BadRequest, Forbidden, NotFound
+
+apps = Apps()
+apps.add_html_resource(
+    mcp_app.URI, mcp_app.html(), title="ChartFlow chart",
+    description="The chart from render_chart or ask_for_chart, drawn interactively. It loads nothing from the network.",
+    csp=ResourceCsp(connect_domains=[], resource_domains=[]), prefers_border=True,
+)
+
+
+@apps.tool(resource_uri=mcp_app.URI, visibility=["model", "app"])
+def render_chart(
+    ctx: Context, data_source: str, sql: str, chart_type: str = "auto", x: str = "", y: str = "", color: str = "", title: str = "",
+    question: str = "", sort_x: str = "auto", sort_y: str = "auto", error_bars: str = "off", forecast: str = "0",
+):
+    """Run a SELECT and draw it as the chart that fits the data. Returns the chart, the Vega-Lite spec and accessibility checks.
+    Hosts that support MCP Apps show the chart to the user as an interactive chart; other hosts get a PNG image to show inline.
+
+    Write SQL that returns one row per point to plot: a time or category column, then the measure(s), and at most one more
+    category column to split into series. chart_type is auto, bar, grouped_bar, stacked_bar, line, area, scatter, donut,
+    heatmap, histogram, kpi or table; it is used only when it fits the data, otherwise the reason is returned and the
+    best-fitting chart is drawn. x, y and color name result columns. question helps choose the chart.
+
+    sort_x / sort_y: auto, asc, desc, value_desc or value_asc. error_bars: off, auto, ci, stderr or stdev; they use a standard
+    deviation / standard error column or lower and upper columns when the SQL returns them, otherwise one row per observation.
+    forecast: 0 (off), auto, or a number of periods ahead, for a measure over evenly spaced dates; drawn with 80% and 95% intervals.
+    """
+    return _guard(lambda: tools.render_chart(data_source, sql, chart_type, x, y, color, title, question,
+                                             sort_x=sort_x, sort_y=sort_y, error_bars=error_bars, forecast=forecast), ctx)
+
+
+@apps.tool(resource_uri=mcp_app.URI, visibility=["model", "app"])
+def ask_for_chart(ctx: Context, data_source: str, question: str, csv: str = ""):
+    """Ask in plain English. The app's own LLM finds the data, writes the SQL, draws the chart and explains it.
+
+    Returns the chart (interactive in hosts that support MCP Apps, otherwise a PNG image to show inline), the explanation, the SQL
+    and an interaction_id. When no LLM is set in the app, it returns the tables that look relevant instead; then use
+    describe_data_source, run_query and render_chart yourself.
+
+    csv is optional CSV text (header row first, up to a few thousand rows) to analyse on its own or combine with the data source's tables.
+    It is staged as a table named uploaded_data; values are used exactly as given.
+    """
+    return _guard(lambda: tools.ask_for_chart(data_source, question, csv), ctx)
+
 
 mcp = MCPServer(
     "ChartFlow",
@@ -21,9 +66,10 @@ mcp = MCPServer(
         "ChartFlow draws charts from a data warehouse. To answer a data question: call list_data_sources, then "
         "describe_data_source to read the tables, columns and the SQL dialect rules (Trino or Impala). Look at values with "
         "explore_table if you need to. Write one read-only SELECT that returns one row per point to plot, then call "
-        "render_chart. It picks the chart that fits the data and returns a PNG, the Vega-Lite spec and accessibility checks. "
+        "render_chart. It picks the chart that fits the data and returns it as an interactive chart (MCP Apps) or, for hosts without MCP Apps, a PNG, with the Vega-Lite spec and accessibility checks. "
         "ask_for_chart does the whole job with the app's own LLM, if one is set."
     ),
+    extensions=[apps],
 )
 
 
@@ -54,14 +100,21 @@ def transport_security() -> TransportSecuritySettings:
     return TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins)
 
 
-def _content(reply: tools.Reply):
+def _content(reply: tools.Reply, ctx: Context | None = None):
+    """Hosts that support MCP Apps get the chart for the interactive view, and no PNG; other hosts get the PNG."""
+    if reply.chart is not None and ctx is not None and client_supports_apps(ctx):
+        data = dict(reply.data)
+        data["chart"] = {key: value for key, value in data["chart"].items() if key != "vega_lite_spec"}
+        data["chart"]["display"] = tools.INTERACTIVE_NOTE
+        text = json.dumps(data, ensure_ascii=False, default=str)
+        return CallToolResult(content=[TextContent(text=text)], structured_content={"chart": tools.app_chart(reply.chart)})
     text = json.dumps(reply.data, ensure_ascii=False, default=str)
     return [Image(data=reply.png, format="png"), text] if reply.png else text
 
 
-def _guard(func):
+def _guard(func, ctx: Context | None = None):
     try:
-        return _content(func())
+        return _content(func(), ctx)
     except (BadRequest, Forbidden, NotFound) as exc:
         raise ToolError(str(exc)) from exc
 
@@ -103,40 +156,6 @@ def run_query(data_source: str, sql: str, max_rows: int = 100) -> str:
     Only tables listed by describe_data_source can be read. Row limits are added automatically.
     """
     return _guard(lambda: tools.run_query(data_source, sql, max_rows))
-
-
-@mcp.tool()
-def render_chart(
-    data_source: str, sql: str, chart_type: str = "auto", x: str = "", y: str = "", color: str = "", title: str = "", question: str = "",
-    sort_x: str = "auto", sort_y: str = "auto", error_bars: str = "off", forecast: str = "0",
-):
-    """Run a SELECT and draw it as the chart that fits the data. Returns a PNG image, the Vega-Lite spec and accessibility checks.
-    Always show the image to the user inline; the Vega-Lite spec can be drawn as an interactive chart.
-
-    Write SQL that returns one row per point to plot: a time or category column, then the measure(s), and at most one more
-    category column to split into series. chart_type is auto, bar, grouped_bar, stacked_bar, line, area, scatter, donut,
-    heatmap, histogram, kpi or table; it is used only when it fits the data, otherwise the reason is returned and the
-    best-fitting chart is drawn. x, y and color name result columns. question helps choose the chart.
-
-    sort_x / sort_y: auto, asc, desc, value_desc or value_asc. error_bars: off, auto, ci, stderr or stdev; they use a standard
-    deviation / standard error column or lower and upper columns when the SQL returns them, otherwise one row per observation.
-    forecast: 0 (off), auto, or a number of periods ahead, for a measure over evenly spaced dates; drawn with 80% and 95% intervals.
-    """
-    return _guard(lambda: tools.render_chart(data_source, sql, chart_type, x, y, color, title, question,
-                                             sort_x=sort_x, sort_y=sort_y, error_bars=error_bars, forecast=forecast))
-
-
-@mcp.tool()
-def ask_for_chart(data_source: str, question: str, csv: str = ""):
-    """Ask in plain English. The app's own LLM finds the data, writes the SQL, draws the chart and explains it.
-
-    Returns a PNG image (show it to the user inline), the explanation, the SQL and an interaction_id. When no LLM is set in the app, it returns the tables
-    that look relevant instead; then use describe_data_source, run_query and render_chart yourself.
-
-    csv is optional CSV text (header row first, up to a few thousand rows) to analyse on its own or combine with the data source's tables.
-    It is staged as a table named uploaded_data; values are used exactly as given.
-    """
-    return _guard(lambda: tools.ask_for_chart(data_source, question, csv))
 
 
 @mcp.tool()

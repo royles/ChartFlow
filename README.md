@@ -45,10 +45,12 @@ Endpoint: `/mcp` (Streamable HTTP) on the application URL. An external LLM does 
 | `find_data` | Tables and columns that match a question |
 | `explore_table` | Rows of a table, or the values and range of a column |
 | `run_query` | Run one read-only SELECT, with the recommended chart |
-| `render_chart` | Run SQL and return the fitted chart as a PNG, a Vega-Lite spec and accessibility checks. The reply tells the agent to show the image inline |
-| `ask_for_chart` | The built-in LLM does it all (needs an LLM) |
+| `render_chart` | Run SQL and return the fitted chart (interactive, or a PNG for hosts without MCP Apps), its Vega-Lite spec and accessibility checks |
+| `ask_for_chart` | The built-in LLM does it all (needs an LLM); the chart is returned like `render_chart`'s |
 | `review_chart` | Ask the judge model to review an answer |
 | `rate_chart` | Record thumbs up or down |
+
+**Interactive charts first, PNG as the fallback.** `render_chart` and `ask_for_chart` are [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) tools bound to `ui://chartflow/chart.html`. A host that says it supports MCP Apps (the `io.modelcontextprotocol/ui` extension) shows the chart interactively, with tooltips, from the full Vega-Lite spec in the result's `structuredContent`; it gets no PNG, and the text for the model leaves the spec out. Other hosts get a PNG to show inline and the spec in the text. The chart page carries Vega inline and its Content-Security-Policy blocks every network request, so a chart never loads from or sends data to another site.
 
 Try every tool from the **Agents (MCP)** page first. It runs the same functions an MCP client would call, as you. Every MCP request carries a user (see [Security](#security)). Clients that support MCP sign-in only need the URL and open a sign-in page the first time:
 
