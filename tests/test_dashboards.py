@@ -105,6 +105,32 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(self.http.delete(f"/api/dashboards/{board}").status_code, 204)
         self.assertEqual(self.http.get(f"/api/dashboards/{board}").status_code, 404)
 
+    def test_title_and_description_can_be_edited_any_time(self):
+        board = self.board("Draft")
+        for _ in range(2):
+            edited = self.http.patch(f"/api/dashboards/{board}", json={"title": " Weekly  sales ", "description": "Revenue by month and channel, for the sales team."})
+            self.assertEqual((edited.json()["title"], edited.json()["description"]), ("Weekly sales", "Revenue by month and channel, for the sales team."))
+        self.assertEqual(self.http.patch(f"/api/dashboards/{board}", json={"title": "  "}).status_code, 400)
+        cleared = self.http.patch(f"/api/dashboards/{board}", json={"description": ""}).json()
+        self.assertEqual((cleared["title"], cleared["description"]), ("Weekly sales", ""))
+        self.http.patch(f"/api/dashboards/{board}", json={"description": "x" * 900})
+        listed = {d["id"]: d for d in self.http.get("/api/dashboards").json()["dashboards"]}
+        self.assertEqual(len(listed[board]["description"]), 500)
+
+    def test_mcp_edits_the_details(self):
+        from mcp import Client
+        from mcp.client.streamable_http import streamable_http_client
+
+        async def run():
+            async with Client(streamable_http_client(f"{self.app.url}/mcp")) as client:
+                made = json.loads((await client.call_tool("create_dashboard", {"title": "Before"})).content[0].text)
+                await client.call_tool("edit_dashboard", {"dashboard": made["dashboard_id"], "title": "After", "description": "For finance."})
+                return made["dashboard_id"]
+
+        board = asyncio.run(run())
+        got = self.http.get(f"/api/dashboards/{board}").json()
+        self.assertEqual((got["title"], got["description"]), ("After", "For finance."))
+
     def test_a_tile_keeps_the_chart_as_drawn_in_the_chat(self):
         board = self.board("Drawn as shown")
         interaction = self.chart(CHANNELS, "Revenue by channel")

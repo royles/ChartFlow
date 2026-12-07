@@ -123,7 +123,9 @@ def update(dashboard_id: str, payload: dict) -> dict:
     row = _visible(dashboard_id)
     fields = {}
     if "title" in payload:
-        fields["title"] = _title(payload["title"]) or row["title"]
+        fields["title"] = _title(payload["title"])
+        if not fields["title"]:
+            raise BadRequest("A dashboard needs a title.")
     if "description" in payload:
         fields["description"] = str(payload["description"] or "").strip()[:500]
     if fields:

@@ -184,6 +184,17 @@ def create_dashboard(title: str, description: str = "", source: str = "mcp") -> 
     return Reply(_board_summary(dashboards.create(title, description)))
 
 
+def edit_dashboard(dashboard: str, title: str = "", description: str = "", clear_description: bool = False, source: str = "mcp") -> Reply:
+    """Change a dashboard's title and/or description."""
+    board = dashboards.resolve(dashboard)
+    changes = {}
+    if title:
+        changes["title"] = title
+    if description or clear_description:
+        changes["description"] = "" if clear_description else description
+    return Reply(_board_summary(dashboards.update(board["id"], changes)))
+
+
 def add_to_dashboard(dashboard: str, interaction_id: str, title: str = "", width: str = "auto", height: str = "auto",
                      chart_type: str = "", source: str = "mcp") -> Reply:
     """Put the chart from render_chart or ask_for_chart (by its interaction_id) on a dashboard."""
@@ -256,6 +267,9 @@ CATALOG = [
     {"name": "list_dashboards", "description": "Your dashboards.", "params": [], "fn": list_dashboards},
     {"name": "create_dashboard", "description": "Make an empty dashboard.",
      "params": [{"name": "title", "type": "string", "required": True}, {"name": "description", "type": "string"}], "fn": create_dashboard},
+    {"name": "edit_dashboard", "description": "Change a dashboard's title or description, so people can find it.",
+     "params": [{"name": "dashboard", "type": "string", "required": True}, {"name": "title", "type": "string"},
+                {"name": "description", "type": "text"}, {"name": "clear_description", "type": "boolean", "default": False}], "fn": edit_dashboard},
     {"name": "add_to_dashboard", "description": "Put a chart from render_chart or ask_for_chart on a dashboard.",
      "params": [{"name": "dashboard", "type": "string", "required": True, "help": "Id or unique title"},
                 {"name": "interaction_id", "type": "string", "required": True}, {"name": "title", "type": "string"},

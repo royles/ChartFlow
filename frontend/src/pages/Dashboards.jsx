@@ -27,6 +27,7 @@ export function DashboardList() {
   const [boards, setBoards] = useState(null)
   const [title, setTitle] = useState("")
   const [error, setError] = useState("")
+  const [find, setFind] = useState("")
 
   const load = useCallback(() => {
     api
@@ -48,6 +49,9 @@ export function DashboardList() {
     }
   }
 
+  const words = find.toLowerCase().split(/\s+/).filter(Boolean)
+  const shown = (boards || []).filter((board) => words.every((word) => `${board.title} ${board.description}`.toLowerCase().includes(word)))
+
   return (
     <div className="workspace">
       <div className="section-head">
@@ -62,16 +66,25 @@ export function DashboardList() {
           <Icon name="plus" size={14} /> Create
         </button>
       </form>
+      {boards && boards.length > 4 ? (
+        <div className="find-board">
+          <label htmlFor="find-board">Find a dashboard</label>
+          <input id="find-board" type="search" value={find} placeholder="Search titles and descriptions" onChange={(event) => setFind(event.target.value)} />
+        </div>
+      ) : null}
       {boards === null ? null : boards.length === 0 ? (
         <p className="muted">No dashboards yet.</p>
+      ) : shown.length === 0 ? (
+        <p className="muted">No dashboards match “{find}”.</p>
       ) : (
         <ul className="board-list">
-          {boards.map((board) => (
+          {shown.map((board) => (
             <li key={board.id}>
               <a href={`#/dashboards/${board.id}`}>
                 <Icon name="layout" size={16} />
                 <span>
                   <strong>{board.title}</strong>
+                  {board.description ? <span className="board-blurb">{board.description}</span> : null}
                   <small>
                     {board.tiles} {board.tiles === 1 ? "chart" : "charts"} · updated {when(board.updated_at)}
                   </small>
@@ -92,6 +105,7 @@ export function Dashboard({ id }) {
   const [busy, setBusy] = useState("")
   const [said, setSaid] = useState("")
   const [dragged, setDragged] = useState(null)
+  const [details, setDetails] = useState(false)
   const focusAfter = useRef(null)
 
   useEffect(() => {
@@ -159,9 +173,8 @@ export function Dashboard({ id }) {
     }, `${tile.title} removed.`)
   }
 
-  function rename() {
-    const title = window.prompt("Dashboard title", board.title)
-    if (title && title.trim() && title !== board.title) run("rename", () => api.updateDashboard(board.id, { title }), "Renamed.")
+  function saveDetails(title, description) {
+    return run("details", () => api.updateDashboard(board.id, { title, description }), "Title and description saved.").then(() => setDetails(false))
   }
 
   async function removeBoard() {
@@ -177,8 +190,18 @@ export function Dashboard({ id }) {
   return (
     <div className={`board-page${editing ? " editing" : ""}`}>
       <header className="board-head">
-        <div>
-          <h1>{board.title}</h1>
+        <div className="board-title">
+          {details ? (
+            <DetailsForm board={board} busy={!!busy} onSave={saveDetails} onCancel={() => setDetails(false)} />
+          ) : (
+            <>
+              <h1>{board.title}</h1>
+              {board.description ? <p className="board-about">{board.description}</p> : null}
+              <button type="button" className="ghost small" id="edit-details" onClick={() => setDetails(true)}>
+                <Icon name="sliders" size={13} /> {board.description ? "Edit title and description" : "Edit title, add a description"}
+              </button>
+            </>
+          )}
           <p className="muted tiny">
             {tiles.length} {tiles.length === 1 ? "chart" : "charts"}
             {board.refreshed_at ? ` · data refreshed ${when(board.refreshed_at)}` : ""}
@@ -202,9 +225,6 @@ export function Dashboard({ id }) {
           </button>
           {editing ? (
             <>
-              <button type="button" className="ghost small" onClick={rename}>
-                Rename
-              </button>
               <button type="button" className="danger small" onClick={removeBoard}>
                 <Icon name="trash" size={14} /> Delete
               </button>
@@ -248,6 +268,44 @@ export function Dashboard({ id }) {
         </div>
       )}
     </div>
+  )
+}
+
+function DetailsForm({ board, busy, onSave, onCancel }) {
+  const [title, setTitle] = useState(board.title)
+  const [description, setDescription] = useState(board.description || "")
+  const first = useRef(null)
+  useEffect(() => first.current?.focus(), [])
+  function submit(event) {
+    event.preventDefault()
+    onSave(title, description)
+  }
+  return (
+    <form className="details-form" onSubmit={submit} onKeyDown={(event) => event.key === "Escape" && onCancel()}>
+      <label>
+        <span>Title</span>
+        <input ref={first} value={title} maxLength={120} required onChange={(event) => setTitle(event.target.value)} />
+      </label>
+      <label>
+        <span>Description</span>
+        <textarea
+          value={description}
+          rows={2}
+          maxLength={500}
+          placeholder="What this dashboard shows and who it is for. People search for this."
+          onChange={(event) => setDescription(event.target.value)}
+        />
+        <small className="muted">{description.length}/500</small>
+      </label>
+      <div className="details-actions">
+        <button type="submit" className="small" disabled={busy || !title.trim()}>
+          Save
+        </button>
+        <button type="button" className="ghost small" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
   )
 }
 

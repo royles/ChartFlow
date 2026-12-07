@@ -221,6 +221,12 @@ def create_dashboard(title: str, description: str = "") -> str:
 
 
 @mcp.tool()
+def edit_dashboard(dashboard: str, title: str = "", description: str = "", clear_description: bool = False) -> str:
+    """Change a dashboard's title and/or description (up to 500 characters). Write a description that says what it shows and who it is for."""
+    return _guard(lambda: tools.edit_dashboard(dashboard, title, description, clear_description))
+
+
+@mcp.tool()
 def add_to_dashboard(dashboard: str, interaction_id: str, title: str = "", width: str = "auto", height: str = "auto", chart_type: str = "") -> str:
     """Put a chart from render_chart or ask_for_chart (by its interaction_id) on a dashboard, drawn as it was returned.
 
