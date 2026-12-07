@@ -150,7 +150,7 @@ export function ChartBody({ chart, columns, rows }) {
   }
   return (
     <>
-      <ChartView spec={chart.spec} label={chart.description} />
+      <ChartView spec={chart.spec} label={chart.description} fill={chart.type !== "kpi"} />
       {chart.notes?.length ? (
         <ul className="notes">
           {chart.notes.map((note) => (

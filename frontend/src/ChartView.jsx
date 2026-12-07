@@ -26,8 +26,42 @@ function recolor(spec, isDark) {
   return JSON.parse(JSON.stringify(spec).replace(/#[0-9a-fA-F]{6}\b/g, (hex) => pairs.get(hex.toLowerCase()) || hex))
 }
 
+// Vega sizes "container"-wide charts on window resize only. When a chart's box changes without the window changing
+// (the details panel opening, say), nudge every chart once per frame.
+let nudging = false
+const widths = new WeakMap()
+const watcher = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
+  const changed = entries.some((entry) => {
+    const width = Math.round(entry.contentRect.width)
+    const before = widths.get(entry.target)
+    widths.set(entry.target, width)
+    return before !== undefined && before !== width
+  })
+  if (!changed || nudging) return
+  nudging = true
+  requestAnimationFrame(() => {
+    nudging = false
+    window.dispatchEvent(new Event("resize"))
+  })
+})
+
+// A single-view chart with a fixed height can grow to fill its box. Tall bar lists (a height per bar) and stacked
+// small multiples keep their own heights, and scroll if they need to.
+export function canFill(spec) {
+  return typeof spec?.height === "number" && !spec.vconcat && !spec.hconcat && !spec.concat && !spec.facet
+}
+
+function fitted(spec, fill, bare) {
+  if (!fill && !bare) return spec
+  const out = { ...spec }
+  if (fill && canFill(spec)) out.height = "container"
+  if (bare) delete out.title
+  return out
+}
+
 // Draws a Vega-Lite spec. Vega is loaded on first use so the rest of the app stays small.
-export default function ChartView({ spec, label }) {
+// fill: grow to the height of the surrounding box. bare: leave the title out, for when the page shows it.
+export default function ChartView({ spec, label, fill = false, bare = false }) {
   const host = useRef(null)
   const [error, setError] = useState("")
   const [scheme, setScheme] = useState(dark())
@@ -47,7 +81,7 @@ export default function ChartView({ spec, label }) {
     import("vega-embed")
       .then(({ default: embed }) => {
         if (cancelled || !host.current) return null
-        return embed(host.current, recolor(spec, scheme), {
+        return embed(host.current, recolor(fitted(spec, fill, bare), scheme), {
           actions: false,
           renderer: "svg",
           config: theme(scheme),
@@ -66,10 +100,17 @@ export default function ChartView({ spec, label }) {
       cancelled = true
       view?.finalize()
     }
-  }, [spec, scheme])
+  }, [spec, scheme, fill, bare])
+
+  useEffect(() => {
+    const node = host.current
+    if (!watcher || !node) return undefined
+    watcher.observe(node)
+    return () => watcher.unobserve(node)
+  }, [])
 
   return (
-    <div className="chart-view">
+    <div className={`chart-view${fill && canFill(spec) ? " fill" : ""}`}>
       {error ? <p className="banner">{error}</p> : null}
       <div ref={host} className="chart-host" role="img" aria-label={label || spec?.description || "Chart"} />
     </div>

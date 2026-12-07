@@ -577,8 +577,11 @@ button.score:disabled { cursor: default; }
 .source-link { color: var(--muted); font-size: 0.78rem; word-break: break-all; }
 
 /* Chat: charts */
-.chat-main .thread-inner { max-width: 54rem; }
-.composer, .keys, .uploads { max-width: 54rem; }
+/* The chat uses the width it has, and narrows when the details panel opens. Prose keeps a readable line length. */
+.chat-main .thread-inner { max-width: none; }
+.composer, .keys, .uploads { max-width: none; }
+.answer, .stopped-note { max-width: 75ch; }
+.question { max-width: min(85%, 60rem); }
 .chart-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 0.9rem 1.1rem 0.8rem;
   display: grid; gap: 0.6rem; min-width: 0;
@@ -587,6 +590,10 @@ button.score:disabled { cursor: default; }
 .chart-card header { display: grid; gap: 0.5rem; }
 .chart-card h2 { margin: 0; font-size: 1.05rem; }
 .chart-view { min-width: 0; }
+/* Charts grow to the space they have: in the chat, most of the window's height; on a dashboard, the whole tile. */
+.chart-view.fill { display: flex; flex-direction: column; min-height: 0; }
+.chart-view.fill .chart-host { height: clamp(18rem, calc(100vh - 20rem), 44rem); overflow: hidden; }
+.chart-view.fill .chart-host .vega-embed { height: 100%; }
 .chart-host { width: 100%; overflow-x: auto; }
 .chart-host .vega-embed { width: 100%; }
 .chart-host svg { max-width: 100%; height: auto; }
