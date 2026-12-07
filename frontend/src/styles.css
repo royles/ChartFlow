@@ -763,3 +763,65 @@ table.grid td.row-actions button + button { margin-left: 0.35rem; }
 .chart-options { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; align-items: center; margin: 0.1rem 0 0.5rem; font-size: 0.8rem; color: var(--muted); }
 .chart-options label { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; }
 .chart-options select { font-size: 0.8rem; padding: 0.15rem 0.4rem; width: auto; }
+
+/* Dashboards: a 12-column grid read in page order, tiles sized from the window so the charts use the space there is. */
+.kb-list.top { flex: none; margin-bottom: 0.25rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.new-board { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.new-board label { font-weight: 600; }
+.new-board input { flex: 1 1 16rem; max-width: 28rem; }
+.board-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); }
+.board-list a { display: flex; gap: 0.6rem; align-items: flex-start; padding: 0.8rem 0.9rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); }
+.board-list a:hover { border-color: var(--accent); text-decoration: none; }
+.board-list span { display: grid; }
+.board-list small { color: var(--muted); }
+.add-board { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; padding: 0.6rem 0.7rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--sunken); }
+.add-board label { display: grid; gap: 0.15rem; font-size: 0.78rem; color: var(--muted); }
+.add-board input, .add-board select { min-width: 12rem; }
+.add-board .banner { flex-basis: 100%; margin: 0; }
+
+.board-page { padding: 0.75rem 1rem 1.25rem; min-height: 100vh; display: flex; flex-direction: column; gap: 0.6rem; }
+.board-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem 1rem; }
+.board-head h1 { font-size: 1.15rem; margin: 0; }
+.board-head p { margin: 0; }
+.board-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.board-actions .on { background: var(--accent-soft); border-color: var(--accent); }
+.hint-note { margin: 0; padding: 0.45rem 0.7rem; border-radius: var(--radius); background: var(--warn-soft); color: var(--text); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); font-size: 0.85rem; }
+.board { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0.75rem; align-items: stretch; }
+.tile {
+  grid-column: span 12; min-width: 0; display: flex; flex-direction: column; gap: 0.3rem;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 0.6rem 0.75rem 0.5rem;
+}
+.tile.small { height: clamp(9rem, 22vh, 14rem); }
+.tile.medium { height: clamp(18rem, calc((100vh - 7rem) / 2), 40rem); }
+.tile.large { height: clamp(24rem, calc(100vh - 7rem), 60rem); }
+.tile-head h2 { font-size: 0.95rem; margin: 0; line-height: 1.3; }
+.tile-head p { margin: 0; }
+.tile-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.tile-body .chart-view { flex: 1; }
+.tile-body .chart-view.fill .chart-host { height: 100%; flex: 1; }
+.tile .alt-text { font-size: 0.78rem; }
+.tile .alt-text[open] { position: relative; z-index: 1; max-height: 50%; overflow: auto; }
+.tile-error { margin: 0; font-size: 0.78rem; color: var(--warn); }
+.tile-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
+.tile-tools select { font-size: 0.8rem; padding: 0.15rem 0.3rem; }
+.editing .tile { border-style: dashed; cursor: grab; }
+.tile.dragging { opacity: 0.5; outline: 2px dashed var(--accent); }
+@media (min-width: 640px) {
+  .tile.w3, .tile.w4 { grid-column: span 6; }
+}
+@media (min-width: 1100px) {
+  .tile.w3 { grid-column: span 3; }
+  .tile.w4 { grid-column: span 4; }
+  .tile.w6 { grid-column: span 6; }
+  .tile.w8 { grid-column: span 8; }
+}
+@media (max-width: 900px) {
+  .tile.small, .tile.medium, .tile.large { height: auto; }
+  .tile.small .tile-body .chart-view.fill .chart-host { height: 8rem; flex: none; }
+  .tile.medium .tile-body .chart-view.fill .chart-host { height: 18rem; flex: none; }
+  .tile.large .tile-body .chart-view.fill .chart-host { height: 26rem; flex: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tile, .board-list a { transition: none; }
+}

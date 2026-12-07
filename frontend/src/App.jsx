@@ -5,6 +5,7 @@ import Access from "./pages/Access"
 import Advanced from "./pages/Advanced"
 import Agents from "./pages/Agents"
 import Chat from "./pages/Chat"
+import { Dashboard, DashboardList } from "./pages/Dashboards"
 import Login from "./pages/Login"
 import Manage from "./pages/Manage"
 import Models from "./pages/Models"
@@ -15,6 +16,9 @@ function readRoute() {
   const hash = (window.location.hash.replace(/^#/, "") || "/").split("?")[0]
   const manage = hash.match(/^\/ds\/([^/]+)\/manage$/)
   if (manage) return { name: "manage", id: decodeURIComponent(manage[1]) }
+  const board = hash.match(/^\/dashboards\/([^/]+)$/)
+  if (board) return { name: "dashboard", id: decodeURIComponent(board[1]) }
+  if (hash === "/dashboards") return { name: "dashboards" }
   const chat = hash.match(/^\/ds\/([^/]+)$/)
   if (chat) return { name: "chat", id: decodeURIComponent(chat[1]) }
   for (const name of ["new", "models", "agents", "quality", "advanced", "access"]) if (hash === `/${name}`) return { name }
@@ -93,6 +97,12 @@ function Workspace({ user, auth, onSignOut }) {
         <a className="button new" href="#/new">
           <Icon name="plus" /> New data source
         </a>
+        <nav className="kb-list top" aria-label="Dashboards">
+          <a href="#/dashboards" aria-current={route.name === "dashboards" || route.name === "dashboard" ? "page" : undefined}>
+            <Icon name="layout" size={15} />
+            <span>Dashboards</span>
+          </a>
+        </nav>
         <p className="label">Data sources</p>
         <nav className="kb-list" aria-label="Data sources">
           {sources.map((item) => (
@@ -126,6 +136,12 @@ function Workspace({ user, auth, onSignOut }) {
       </aside>
       <div className="stage">
         {route.name === "chat" ? <Chat key={route.id} id={route.id} /> : null}
+        {route.name === "dashboards" ? (
+          <div className="page">
+            <DashboardList />
+          </div>
+        ) : null}
+        {route.name === "dashboard" ? <Dashboard key={route.id} id={route.id} /> : null}
         {route.name === "manage" ? (
           <div className="page">
             <Manage key={route.id} id={route.id} user={user} admin={admin} onChange={refresh} />

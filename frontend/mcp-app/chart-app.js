@@ -1,4 +1,4 @@
-// ChartFlow's MCP App: draws the chart a tool returned, interactively, inside the host's sandboxed frame.
+// ChartFlow's MCP App: draws the chart or dashboard a tool returned, interactively, inside the host's sandboxed frame.
 // It talks to the host with the MCP Apps postMessage protocol and makes no network requests of its own.
 import embed from "vega-embed"
 import { expressionInterpreter } from "vega-interpreter"
@@ -8,7 +8,7 @@ let nextId = 1
 const waiting = new Map()
 let theme = "light"
 let latest = null
-let view = null
+let views = []
 
 function send(message) {
   window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*")
@@ -45,25 +45,81 @@ function reportSize() {
   send({ method: "ui/notifications/size-changed", params: { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight } })
 }
 
-async function draw(chart) {
-  latest = chart
-  const host = document.getElementById("chart")
-  const notes = document.getElementById("notes")
-  view?.finalize()
-  view = null
-  if (!chart?.spec) {
-    host.textContent = "No chart in this result."
-    reportSize()
-    return
-  }
+// Chart heights for dashboard tiles, so the charts in a row line up.
+const TILE_HEIGHTS = { small: 110, medium: 240, large: 400 }
+
+function fitHeight(spec, height) {
+  if (!height || typeof spec?.height !== "number") return spec
+  return { ...spec, height }
+}
+
+async function embedChart(host, chart, height) {
   host.setAttribute("aria-label", chart.description || chart.title || "Chart")
   try {
-    const result = await embed(host, recolor(chart.spec), { actions: false, renderer: "svg", config: config(), tooltip: true, ast: true, expr: expressionInterpreter, mode: "vega-lite" })
-    view = result
+    views.push(await embed(host, recolor(fitHeight(chart.spec, height)), { actions: false, renderer: "svg", config: config(), tooltip: true, ast: true, expr: expressionInterpreter, mode: "vega-lite" }))
   } catch (err) {
     host.textContent = `The chart could not be drawn: ${err.message || err}`
   }
-  notes.replaceChildren(...(chart.notes || []).map((text) => Object.assign(document.createElement("li"), { textContent: text })))
+}
+
+function element(tag, props = {}, children = []) {
+  const node = Object.assign(document.createElement(tag), props)
+  node.append(...children)
+  return node
+}
+
+function notesList(notes) {
+  return element("ul", { className: "notes" }, (notes || []).map((text) => element("li", { textContent: text })))
+}
+
+async function drawChart(chart) {
+  const host = element("div", { className: "chart" })
+  host.setAttribute("role", "img")
+  root().replaceChildren(host, notesList(chart.notes))
+  await embedChart(host, chart)
+}
+
+// Tiles follow the page order, so what is read first is seen first; on a narrow frame they stack in one column.
+async function drawDashboard(board) {
+  const grid = element("div", { className: "board" })
+  const heading = element("h1", { textContent: board.title || "Dashboard" })
+  const parts = [heading]
+  if (board.description) parts.push(element("p", { className: "lede", textContent: board.description }))
+  parts.push(grid)
+  root().replaceChildren(...parts)
+  const pending = []
+  ;(board.tiles || []).forEach((tile, index) => {
+    const titleId = `tile-${index}`
+    const host = element("div", { className: "chart" })
+    host.setAttribute("role", "img")
+    const section = element("section", { className: `tile w${tile.width} ${tile.height}` }, [element("h2", { id: titleId, textContent: tile.title })])
+    section.setAttribute("aria-labelledby", titleId)
+    if (tile.error) section.append(element("p", { className: "warn", textContent: tile.error }))
+    if (tile.chart?.spec) {
+      section.append(host)
+      const about = [element("summary", { textContent: "Text description" }), element("p", { textContent: tile.chart.description || "" }), notesList(tile.chart.notes)]
+      section.append(element("details", {}, about))
+      const { title, ...untitled } = tile.chart.spec
+      pending.push(embedChart(host, { ...tile.chart, spec: untitled }, TILE_HEIGHTS[tile.height]))
+    } else {
+      section.append(element("p", { className: "muted", textContent: tile.chart?.description || "This chart is a table; open the dashboard in ChartFlow to see it." }))
+    }
+    grid.append(section)
+  })
+  await Promise.all(pending)
+}
+
+function root() {
+  return document.getElementById("chart")
+}
+
+async function draw(content) {
+  latest = content
+  views.forEach((item) => item.finalize())
+  views = []
+  if (content?.dashboard) await drawDashboard(content.dashboard)
+  else if (content?.chart?.spec) await drawChart(content.chart)
+  else root().textContent = "No chart in this result."
   reportSize()
 }
 
@@ -76,10 +132,10 @@ window.addEventListener("message", (event) => {
     waiting.delete(message.id)
     return
   }
-  if (message.method === "ui/notifications/tool-result") draw(message.params?.structuredContent?.chart)
+  if (message.method === "ui/notifications/tool-result") draw(message.params?.structuredContent)
   else if (message.method === "ui/notifications/host-context-changed") applyContext(message.params)
   else if (message.method === "ui/resource-teardown" && message.id !== undefined) {
-    view?.finalize()
+    views.forEach((item) => item.finalize())
     send({ id: message.id, result: {} })
   } else if (message.method && message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "Not supported" } })
 })

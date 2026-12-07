@@ -7,7 +7,7 @@ the one tool that does, and it explains itself when none is set.
 
 import copy
 
-from backend import audit, catalog, charts, judge, service, warehouse
+from backend import audit, catalog, charts, dashboards, judge, service, warehouse
 from backend.errors import BadRequest
 
 ROWS_IN_REPLY = 200  # rows returned to the agent; the chart still uses all of them
@@ -16,9 +16,10 @@ ROWS_IN_REPLY = 200  # rows returned to the agent; the chart still uses all of t
 class Reply:
     """A tool result: JSON-friendly data, and optionally the chart, with its PNG drawn only when asked for."""
 
-    def __init__(self, data: dict, png: bytes | None = None, chart: dict | None = None):
+    def __init__(self, data: dict, png: bytes | None = None, chart: dict | None = None, dashboard: dict | None = None):
         self.data = data
         self.chart = chart
+        self.dashboard = dashboard
         self._png = png
         self._drawn = png is not None or chart is None
 
@@ -157,6 +158,75 @@ def rate_chart(interaction_id: str, rating: str, reason: str = "", comment: str 
     return Reply({"interaction_id": interaction_id, "rating": result["rating"]})
 
 
+def _board_summary(board: dict) -> dict:
+    return {
+        "dashboard_id": board["id"], "title": board["title"], "description": board["description"], "refreshed_at": board.get("refreshed_at"),
+        "charts": [
+            {"tile_id": tile["id"], "position": tile["position"], "title": tile["title"], "width": _WIDTH_NAMES.get(tile["width"], tile["width"]),
+             "height": tile["height"], "chart_type": (tile["chart"] or {}).get("type"), "question": tile["question"],
+             "interaction_id": tile["interaction_id"], "error": tile["error"]}
+            for tile in board["tiles"]
+        ],
+    }
+
+
+_WIDTH_NAMES = {value: key for key, value in dashboards.WIDTHS.items()}
+
+
+def list_dashboards(source: str = "mcp") -> Reply:
+    return Reply({"dashboards": [
+        {"dashboard_id": d["id"], "title": d["title"], "description": d["description"], "charts": d["tiles"], "updated_at": d["updated_at"]}
+        for d in dashboards.list_mine()
+    ]})
+
+
+def create_dashboard(title: str, description: str = "", source: str = "mcp") -> Reply:
+    return Reply(_board_summary(dashboards.create(title, description)))
+
+
+def add_to_dashboard(dashboard: str, interaction_id: str, title: str = "", width: str = "auto", height: str = "auto",
+                     chart_type: str = "", source: str = "mcp") -> Reply:
+    """Put the chart from render_chart or ask_for_chart (by its interaction_id) on a dashboard."""
+    board = dashboards.resolve(dashboard)
+    tile = dashboards.add_tile(board["id"], interaction_id, {"type": chart_type} if chart_type else None, title, width, height)
+    return Reply({"dashboard_id": board["id"], "tile_id": tile["id"], "title": tile["title"], "position": tile["position"],
+                  "chart_type": tile["chart"].get("type"), "next": "Call show_dashboard to show the dashboard to the user."})
+
+
+def arrange_dashboard(dashboard: str, tile_id: str = "", position: int = -1, width: str = "", height: str = "", title: str = "",
+                      source: str = "mcp") -> Reply:
+    """With no tile_id, lay the whole dashboard out by best practice. Otherwise move, resize or rename one chart."""
+    board = dashboards.resolve(dashboard)
+    if not tile_id:
+        return Reply(_board_summary(dashboards.arrange(board["id"])))
+    changes = {key: value for key, value in (("width", width), ("height", height), ("title", title)) if value}
+    if position >= 0:
+        changes["position"] = position
+    dashboards.update_tile(board["id"], tile_id, changes)
+    return Reply(_board_summary(dashboards.get(board["id"])))
+
+
+def remove_from_dashboard(dashboard: str, tile_id: str, source: str = "mcp") -> Reply:
+    board = dashboards.resolve(dashboard)
+    dashboards.remove_tile(board["id"], tile_id)
+    return Reply(_board_summary(dashboards.get(board["id"])))
+
+
+def show_dashboard(dashboard: str, refresh: bool = False, source: str = "mcp") -> Reply:
+    board = dashboards.resolve(dashboard)
+    board = dashboards.refresh(board["id"], source) if refresh else dashboards.get(board["id"])
+    return Reply(_board_summary(board), dashboard=board)
+
+
+def app_dashboard(board: dict) -> dict:
+    """What the interactive dashboard view needs."""
+    return {
+        "title": board["title"], "description": board["description"],
+        "tiles": [{"title": tile["title"], "width": tile["width"], "height": tile["height"], "error": tile["error"],
+                   "chart": app_chart(tile["chart"] or {})} for tile in board["tiles"]],
+    }
+
+
 # Described for the in-app tester. Names and parameters match the MCP tools.
 CATALOG = [
     {"name": "list_data_sources", "description": "List the warehouse connections you can use (your own and public ones) and their SQL dialect.", "params": [], "fn": list_data_sources},
@@ -183,6 +253,23 @@ CATALOG = [
     {"name": "rate_chart", "description": "Record up or down feedback on an answer.",
      "params": [{"name": "interaction_id", "type": "string", "required": True}, {"name": "rating", "type": "string", "required": True, "help": "up, down or none"},
                 {"name": "reason", "type": "string"}, {"name": "comment", "type": "string"}], "fn": rate_chart},
+    {"name": "list_dashboards", "description": "Your dashboards.", "params": [], "fn": list_dashboards},
+    {"name": "create_dashboard", "description": "Make an empty dashboard.",
+     "params": [{"name": "title", "type": "string", "required": True}, {"name": "description", "type": "string"}], "fn": create_dashboard},
+    {"name": "add_to_dashboard", "description": "Put a chart from render_chart or ask_for_chart on a dashboard.",
+     "params": [{"name": "dashboard", "type": "string", "required": True, "help": "Id or unique title"},
+                {"name": "interaction_id", "type": "string", "required": True}, {"name": "title", "type": "string"},
+                {"name": "width", "type": "string", "default": "auto", "help": "auto (sized for the chart type), quarter, third, half, two_thirds or full"},
+                {"name": "height", "type": "string", "default": "auto", "help": "auto, small, medium or large"},
+                {"name": "chart_type", "type": "string", "help": "Optional: draw it as another type"}], "fn": add_to_dashboard},
+    {"name": "arrange_dashboard", "description": "Lay a dashboard out by best practice, or move, resize or rename one chart.",
+     "params": [{"name": "dashboard", "type": "string", "required": True}, {"name": "tile_id", "type": "string", "help": "Leave empty to lay out the whole dashboard"},
+                {"name": "position", "type": "integer", "default": -1, "help": "0 is first; -1 leaves it where it is"},
+                {"name": "width", "type": "string"}, {"name": "height", "type": "string"}, {"name": "title", "type": "string"}], "fn": arrange_dashboard},
+    {"name": "remove_from_dashboard", "description": "Take a chart off a dashboard.",
+     "params": [{"name": "dashboard", "type": "string", "required": True}, {"name": "tile_id", "type": "string", "required": True}], "fn": remove_from_dashboard},
+    {"name": "show_dashboard", "description": "Show a dashboard's charts in their layout, optionally running every query again first.",
+     "params": [{"name": "dashboard", "type": "string", "required": True}, {"name": "refresh", "type": "boolean", "default": False}], "fn": show_dashboard},
 ]
 BY_NAME = {item["name"]: item for item in CATALOG}
 
@@ -203,7 +290,8 @@ def call(name: str, arguments: dict) -> Reply:
             raise BadRequest(f"{name} has no argument {key!r}.")
         if value in (None, ""):
             continue
-        kwargs[key] = int(value) if known[key]["type"] == "integer" else value
+        kind = known[key]["type"]
+        kwargs[key] = int(value) if kind == "integer" else (value is True or str(value).lower() in ("true", "1", "yes")) if kind == "boolean" else value
     missing = [p["name"] for p in item["params"] if p.get("required") and p["name"] not in kwargs]
     if missing:
         raise BadRequest(f"{name} needs: {', '.join(missing)}.")

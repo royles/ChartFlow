@@ -1,4 +1,4 @@
-"""SQLite catalog: data sources, their tables, saved chats, and the audit log.
+"""SQLite catalog: data sources, their tables, saved chats, dashboards, and the audit log.
 
 The warehouses hold the data. This database only remembers how to reach them,
 which tables the app may use, and what was asked and answered.
@@ -29,6 +29,7 @@ _JSON_COLUMNS = {
     "followups",
     "starters",
     "data",
+    "hint",
 }
 
 
@@ -141,6 +142,30 @@ def _init(conn: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS feedback_interaction ON feedback(interaction_id);
+        CREATE TABLE IF NOT EXISTS dashboards (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            refreshed_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS dashboards_user ON dashboards(username, updated_at);
+        CREATE TABLE IF NOT EXISTS dashboard_tiles (
+            id TEXT PRIMARY KEY,
+            dashboard_id TEXT NOT NULL REFERENCES dashboards(id) ON DELETE CASCADE,
+            interaction_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            width INTEGER NOT NULL DEFAULT 6,
+            height TEXT NOT NULL DEFAULT 'medium',
+            hint TEXT NOT NULL DEFAULT '{}',
+            chart TEXT,
+            error TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS dashboard_tiles_board ON dashboard_tiles(dashboard_id, position);
         """
     )
     # Who asked: the signed-in user, or '' from before sign-in or with it turned off.

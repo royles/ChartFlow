@@ -14,13 +14,15 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent
 
-from backend import advanced, flow_service, mcp_app, tools
+from backend import advanced, dashboards, flow_service, mcp_app, tools
 from backend.errors import BadRequest, Forbidden, NotFound
+
+DASHBOARD_IMAGES = 8
 
 apps = Apps()
 apps.add_html_resource(
     mcp_app.URI, mcp_app.html(), title="ChartFlow chart",
-    description="The chart from render_chart or ask_for_chart, drawn interactively. It loads nothing from the network.",
+    description="The chart from render_chart or ask_for_chart, or a dashboard, drawn interactively. It loads nothing from the network.",
     csp=ResourceCsp(connect_domains=[], resource_domains=[]), prefers_border=True,
 )
 
@@ -60,6 +62,16 @@ def ask_for_chart(ctx: Context, data_source: str, question: str, csv: str = ""):
     return _guard(lambda: tools.ask_for_chart(data_source, question, csv), ctx)
 
 
+@apps.tool(resource_uri=mcp_app.URI, visibility=["model", "app"])
+def show_dashboard(ctx: Context, dashboard: str, refresh: bool = False):
+    """Show a dashboard's charts in their layout: interactive in hosts that support MCP Apps, otherwise as PNG images in
+    reading order. refresh runs every chart's query again first.
+
+    dashboard: dashboard id, or its exact title when unique.
+    """
+    return _guard(lambda: tools.show_dashboard(dashboard, refresh, source="mcp"), ctx)
+
+
 mcp = MCPServer(
     "ChartFlow",
     instructions=(
@@ -67,7 +79,9 @@ mcp = MCPServer(
         "describe_data_source to read the tables, columns and the SQL dialect rules (Trino or Impala). Look at values with "
         "explore_table if you need to. Write one read-only SELECT that returns one row per point to plot, then call "
         "render_chart. It picks the chart that fits the data and returns it as an interactive chart (MCP Apps) or, for hosts without MCP Apps, a PNG, with the Vega-Lite spec and accessibility checks. "
-        "ask_for_chart does the whole job with the app's own LLM, if one is set."
+        "ask_for_chart does the whole job with the app's own LLM, if one is set. To build a dashboard, draw each chart separately, "
+        "then create_dashboard, add_to_dashboard with each interaction_id, arrange_dashboard to lay it out by best practice, and "
+        "show_dashboard."
     ),
     extensions=[apps],
 )
@@ -102,6 +116,8 @@ def transport_security() -> TransportSecuritySettings:
 
 def _content(reply: tools.Reply, ctx: Context | None = None):
     """Hosts that support MCP Apps get the chart for the interactive view, and no PNG; other hosts get the PNG."""
+    if reply.dashboard is not None:
+        return _dashboard_content(reply, ctx)
     if reply.chart is not None and ctx is not None and client_supports_apps(ctx):
         data = dict(reply.data)
         data["chart"] = {key: value for key, value in data["chart"].items() if key != "vega_lite_spec"}
@@ -110,6 +126,24 @@ def _content(reply: tools.Reply, ctx: Context | None = None):
         return CallToolResult(content=[TextContent(text=text)], structured_content={"chart": tools.app_chart(reply.chart)})
     text = json.dumps(reply.data, ensure_ascii=False, default=str)
     return [Image(data=reply.png, format="png"), text] if reply.png else text
+
+
+def _dashboard_content(reply: tools.Reply, ctx: Context | None):
+    board = reply.dashboard
+    if ctx is not None and client_supports_apps(ctx):
+        data = {**reply.data, "display": tools.INTERACTIVE_NOTE.replace("this chart as an interactive chart", "this dashboard interactively")}
+        return CallToolResult(content=[TextContent(text=json.dumps(data, ensure_ascii=False, default=str))],
+                              structured_content={"dashboard": tools.app_dashboard(board)})
+    images = []
+    for tile in board["tiles"][:DASHBOARD_IMAGES]:
+        png = dashboards.png(tile)
+        if png:
+            images.append(Image(data=png, format="png"))
+    data = {**reply.data, "display": (
+        "The dashboard's charts are attached as PNG images in reading order; show them to the user inline, each under its title."
+        + (f" Only the first {DASHBOARD_IMAGES} are attached." if len(board["tiles"]) > DASHBOARD_IMAGES else "")
+    )}
+    return [*images, json.dumps(data, ensure_ascii=False, default=str)]
 
 
 def _guard(func, ctx: Context | None = None):
@@ -172,6 +206,45 @@ def rate_chart(interaction_id: str, rating: str, reason: str = "", comment: str 
     reason: for "down" only, one of wrong_data, wrong_sql, wrong_chart, hard_to_read, incomplete, other.
     """
     return _guard(lambda: tools.rate_chart(interaction_id, rating, reason, comment))
+
+
+@mcp.tool()
+def list_dashboards() -> str:
+    """Your dashboards, with how many charts each holds."""
+    return _guard(lambda: tools.list_dashboards())
+
+
+@mcp.tool()
+def create_dashboard(title: str, description: str = "") -> str:
+    """Make an empty dashboard. Add charts to it with add_to_dashboard."""
+    return _guard(lambda: tools.create_dashboard(title, description))
+
+
+@mcp.tool()
+def add_to_dashboard(dashboard: str, interaction_id: str, title: str = "", width: str = "auto", height: str = "auto", chart_type: str = "") -> str:
+    """Put a chart from render_chart or ask_for_chart (by its interaction_id) on a dashboard, drawn as it was returned.
+
+    width: auto (the size that suits the chart type), quarter, third, half, two_thirds or full. height: auto, small, medium or large.
+    Leave both on auto unless the user asks; then call arrange_dashboard. Keep a dashboard to about nine charts.
+    chart_type: optional, to draw it as another type that fits the data. title: a short title that says what the chart shows.
+    """
+    return _guard(lambda: tools.add_to_dashboard(dashboard, interaction_id, title, width, height, chart_type))
+
+
+@mcp.tool()
+def arrange_dashboard(dashboard: str, tile_id: str = "", position: int = -1, width: str = "", height: str = "", title: str = "") -> str:
+    """With no tile_id, lay the dashboard out by best practice: headline numbers first, then trends, breakdowns and tables last,
+    each sized for its type, in full rows of equal height, read left to right and top to bottom.
+
+    With a tile_id, move one chart (position 0 is first), resize it (width / height as for add_to_dashboard) or rename it.
+    """
+    return _guard(lambda: tools.arrange_dashboard(dashboard, tile_id, position, width, height, title))
+
+
+@mcp.tool()
+def remove_from_dashboard(dashboard: str, tile_id: str) -> str:
+    """Take a chart off a dashboard. The answer itself is kept."""
+    return _guard(lambda: tools.remove_from_dashboard(dashboard, tile_id))
 
 
 @mcp.tool()

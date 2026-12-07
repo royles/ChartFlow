@@ -39,6 +39,9 @@ const ICONS = {
   check: "M20 6L9 17l-5-5",
   chart: "M3 3v18h18M7 16V11M12 16V7M17 16v-3",
   refresh: "M21 12a9 9 0 11-3-6.7M21 3v6h-6",
+  layout: "M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z",
+  arrowUp: "M12 19V5M6 11l6-6 6 6",
+  arrowDown: "M12 5v14M6 13l6 6 6-6",
 }
 
 export function Icon({ name, size = 16 }) {

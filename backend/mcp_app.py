@@ -16,10 +16,21 @@ _STYLE = """
 html, body { margin: 0; background: transparent; color: #27272a; }
 [data-theme="dark"] body { color: #e4e4e7; }
 main { padding: 8px 12px 10px; }
-#chart { width: 100%; min-height: 120px; }
-#chart .vega-embed { width: 100%; }
-#notes { margin: 6px 0 0; padding-left: 18px; font-size: 12px; opacity: 0.8; }
-#notes:empty { display: none; }
+.chart { width: 100%; min-height: 80px; }
+.chart .vega-embed { width: 100%; }
+.notes { margin: 6px 0 0; padding-left: 18px; font-size: 12px; opacity: 0.8; }
+.notes:empty { display: none; }
+h1 { font-size: 17px; margin: 2px 0 4px; }
+h2 { font-size: 14px; margin: 0 0 6px; }
+.lede { margin: 0 0 10px; opacity: 0.85; }
+.board { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; }
+.tile { grid-column: span 12; border: 1px solid #d4d4d8; border-radius: 8px; padding: 10px 12px; min-width: 0; }
+[data-theme="dark"] .tile { border-color: #3f3f46; }
+.tile details { font-size: 12px; margin-top: 4px; }
+.warn { color: #9a3412; font-size: 12px; margin: 0 0 6px; }
+[data-theme="dark"] .warn { color: #fdba74; }
+@media (min-width: 560px) { .tile.w3, .tile.w4 { grid-column: span 6; } .tile.w6, .tile.w8 { grid-column: span 12; } }
+@media (min-width: 860px) { .tile.w3 { grid-column: span 3; } .tile.w4 { grid-column: span 4; } .tile.w6 { grid-column: span 6; } .tile.w8 { grid-column: span 8; } }
 """
 
 
@@ -34,6 +45,6 @@ def html() -> str | None:
         f"<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         f"<title>ChartFlow chart</title><style>{_STYLE}</style></head>"
-        "<body><main><div id=\"chart\" role=\"img\"></div><ul id=\"notes\"></ul></main>"
+        "<body><main id=\"chart\"></main>"
         f"<script>{script}</script></body></html>"
     )

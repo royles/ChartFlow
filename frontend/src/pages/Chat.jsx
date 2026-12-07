@@ -543,11 +543,97 @@ function Reply({ result, sourceId, active, onOpen, onResult }) {
         <a className="button ghost small" href={`/api/interactions/${id}/data.csv`} download>
           CSV
         </a>
+        <AddToDashboard interactionId={id} chart={chart} />
         <span className="spacer" />
         <Feedback key={id} interactionId={id} initial={result.feedback} />
       </div>
       <ReviewBadges review={result.review} onOpen={() => onOpen("checks")} />
       {result.steps?.length ? <Steps steps={result.steps} /> : null}
+    </>
+  )
+}
+
+// Adds the chart, as it is drawn now, to a new or existing dashboard.
+function AddToDashboard({ interactionId, chart }) {
+  const [open, setOpen] = useState(false)
+  const [boards, setBoards] = useState(null)
+  const [target, setTarget] = useState("")
+  const [name, setName] = useState("")
+  const [title, setTitle] = useState("")
+  const [done, setDone] = useState(null)
+  const [error, setError] = useState("")
+  const formId = `add-${interactionId}`
+
+  async function toggle() {
+    const next = !open
+    setOpen(next)
+    setDone(null)
+    setError("")
+    if (!next) return
+    setTitle(chart.title || "")
+    try {
+      const reply = await api.listDashboards()
+      setBoards(reply.dashboards)
+      setTarget(reply.dashboards[0]?.id || "new")
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function add(event) {
+    event.preventDefault()
+    setError("")
+    try {
+      const board = target === "new" ? await api.createDashboard(name) : boards.find((item) => item.id === target)
+      const fields = chart.fields || {}
+      const hint = { type: chart.type, x: fields.x, y: Array.isArray(fields.y) ? fields.y[0] : fields.y, color: fields.color, ...(chart.options || {}) }
+      await api.addTile(board.id, { interaction_id: interactionId, hint, title })
+      setDone(board)
+      setOpen(false)
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className={`secondary small ${open ? "on" : ""}`} aria-expanded={open} aria-controls={formId} onClick={toggle}>
+        <Icon name="layout" size={14} /> Add to dashboard
+      </button>
+      {done ? (
+        <span className="saved" role="status">
+          Added to <a href={`#/dashboards/${done.id}`}>{done.title}</a>
+        </span>
+      ) : null}
+      {open ? (
+        <form id={formId} className="add-board" onSubmit={add}>
+          <label>
+            <span>Dashboard</span>
+            <select value={target} onChange={(event) => setTarget(event.target.value)}>
+              {(boards || []).map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title}
+                </option>
+              ))}
+              <option value="new">New dashboard…</option>
+            </select>
+          </label>
+          {target === "new" ? (
+            <label>
+              <span>New dashboard title</span>
+              <input value={name} maxLength={120} required onChange={(event) => setName(event.target.value)} />
+            </label>
+          ) : null}
+          <label>
+            <span>Chart title</span>
+            <input value={title} maxLength={120} onChange={(event) => setTitle(event.target.value)} />
+          </label>
+          <button type="submit" className="small" disabled={boards === null || (target === "new" && !name.trim())}>
+            Add
+          </button>
+          {error ? <p className="banner" role="alert">{error}</p> : null}
+        </form>
+      ) : null}
     </>
   )
 }

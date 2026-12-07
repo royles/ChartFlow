@@ -66,6 +66,16 @@ export const api = {
     for (const [key, value] of Object.entries(options)) if (value !== undefined && value !== null) params.set(key, String(value))
     return request(`/api/interactions/${id}/chart?${params}`)
   },
+  listDashboards: () => request("/api/dashboards"),
+  createDashboard: (title, description = "") => request("/api/dashboards", json("POST", { title, description })),
+  getDashboard: (id) => request(`/api/dashboards/${id}`),
+  updateDashboard: (id, payload) => request(`/api/dashboards/${id}`, json("PATCH", payload)),
+  deleteDashboard: (id) => request(`/api/dashboards/${id}`, { method: "DELETE" }),
+  refreshDashboard: (id) => request(`/api/dashboards/${id}/refresh`, { method: "POST" }),
+  arrangeDashboard: (id) => request(`/api/dashboards/${id}/arrange`, { method: "POST" }),
+  addTile: (id, payload) => request(`/api/dashboards/${id}/tiles`, json("POST", payload)),
+  updateTile: (id, tileId, payload) => request(`/api/dashboards/${id}/tiles/${tileId}`, json("PATCH", payload)),
+  removeTile: (id, tileId) => request(`/api/dashboards/${id}/tiles/${tileId}`, { method: "DELETE" }),
   audit: (params) => request(`/api/audit?${new URLSearchParams(params)}`),
   getModels: () => request("/api/models"),
   saveModels: (payload) => request("/api/models", json("PUT", payload)),

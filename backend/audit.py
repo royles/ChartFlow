@@ -174,6 +174,9 @@ def purge(days: int) -> int:
     if days <= 0:
         return 0
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).replace(microsecond=0).isoformat()
-    removed = db.execute("DELETE FROM interactions WHERE created_at < ?", (cutoff,))
+    # Answers shown on a dashboard are kept, so the dashboard can still be drawn and refreshed.
+    removed = db.execute(
+        "DELETE FROM interactions WHERE created_at < ? AND id NOT IN (SELECT interaction_id FROM dashboard_tiles)", (cutoff,)
+    )
     db.execute("DELETE FROM conversations WHERE id NOT IN (SELECT DISTINCT conversation_id FROM interactions WHERE conversation_id IS NOT NULL)")
     return removed

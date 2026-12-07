@@ -13,7 +13,7 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from backend import accesslog, advanced, audit, chats, charts, flow_service, judge, model_settings, model_test, progress, security, service, stopping, tools, uploads, warehouse
+from backend import accesslog, advanced, audit, chats, charts, dashboards, flow_service, judge, model_settings, model_test, progress, security, service, stopping, tools, uploads, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.mcp_server import mcp, transport_security
 from backend.security import oauth, routes as auth_routes
@@ -362,6 +362,66 @@ def get_conversation(conversation_id: str) -> dict:
 @app.delete("/api/conversations/{conversation_id}", status_code=204)
 def delete_conversation(conversation_id: str) -> None:
     _call(lambda: chats.delete(conversation_id))
+
+
+# --- dashboards -------------------------------------------------------------------------------
+
+@app.get("/api/dashboards")
+def list_dashboards() -> dict:
+    return {"dashboards": _call(dashboards.list_mine)}
+
+
+@app.post("/api/dashboards", status_code=201)
+def create_dashboard(payload: dict) -> dict:
+    return _call(lambda: dashboards.create(str(payload.get("title") or ""), str(payload.get("description") or "")))
+
+
+@app.get("/api/dashboards/{dashboard_id}")
+def get_dashboard(dashboard_id: str) -> dict:
+    return _call(lambda: dashboards.get(dashboard_id))
+
+
+@app.patch("/api/dashboards/{dashboard_id}")
+def update_dashboard(dashboard_id: str, payload: dict) -> dict:
+    """Change the title or description, or set `order` to every tile id in the new order."""
+    return _call(lambda: dashboards.update(dashboard_id, payload))
+
+
+@app.delete("/api/dashboards/{dashboard_id}", status_code=204)
+def delete_dashboard(dashboard_id: str) -> None:
+    _call(lambda: dashboards.delete(dashboard_id))
+
+
+@app.post("/api/dashboards/{dashboard_id}/refresh")
+def refresh_dashboard(dashboard_id: str) -> dict:
+    """Run every chart's query again."""
+    return _call(lambda: dashboards.refresh(dashboard_id, "ui"))
+
+
+@app.post("/api/dashboards/{dashboard_id}/arrange")
+def arrange_dashboard(dashboard_id: str) -> dict:
+    """Lay the dashboard out by best practice: headline numbers, trends, breakdowns, then tables, in full rows."""
+    return _call(lambda: dashboards.arrange(dashboard_id))
+
+
+@app.post("/api/dashboards/{dashboard_id}/tiles", status_code=201)
+def add_tile(dashboard_id: str, payload: dict) -> dict:
+    """Add an answer's chart. `hint` (type, x, y, color, sort_x, sort_y, error_bars, forecast) draws it as shown in the chat.
+    width: auto (sized for the chart type), quarter, third, half, two_thirds or full. height: auto, small, medium or large."""
+    return _call(lambda: dashboards.add_tile(
+        dashboard_id, str(payload.get("interaction_id") or ""), payload.get("hint") or None, str(payload.get("title") or ""),
+        payload.get("width") or "auto", str(payload.get("height") or "auto"),
+    ))
+
+
+@app.patch("/api/dashboards/{dashboard_id}/tiles/{tile_id}")
+def update_tile(dashboard_id: str, tile_id: str, payload: dict) -> dict:
+    return _call(lambda: dashboards.update_tile(dashboard_id, tile_id, payload))
+
+
+@app.delete("/api/dashboards/{dashboard_id}/tiles/{tile_id}", status_code=204)
+def remove_tile(dashboard_id: str, tile_id: str) -> None:
+    _call(lambda: dashboards.remove_tile(dashboard_id, tile_id))
 
 
 @app.get("/api/interactions/{interaction_id}")
