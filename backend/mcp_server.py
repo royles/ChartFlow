@@ -11,7 +11,7 @@ import os
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
-from backend import advanced, tools
+from backend import advanced, flow_service, tools
 from backend.errors import BadRequest, Forbidden, NotFound
 
 mcp = MCPServer(
@@ -146,3 +146,12 @@ def rate_chart(interaction_id: str, rating: str, reason: str = "", comment: str 
     reason: for "down" only, one of wrong_data, wrong_sql, wrong_chart, hard_to_read, incomplete, other.
     """
     return _guard(lambda: tools.rate_chart(interaction_id, rating, reason, comment))
+
+
+@mcp.tool()
+def list_peers() -> dict:
+    """Other Flow services in this workspace (such as DocFlow, ChartFlow and AgentFlow), what each offers and its MCP URL.
+
+    Empty unless a registry such as IntelligentFlow has shared them. Use it to point a user at the right service.
+    """
+    return flow_service.peers()
