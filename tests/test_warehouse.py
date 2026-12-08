@@ -22,9 +22,8 @@ class ImpalaTlsTests(unittest.TestCase):
         self.assertEqual(warehouse.impala_tls_args({"use_ssl": True, "verify_ssl": False}, has_verify_cert=True), {"verify_cert": False})
 
     def test_old_impyla_never_gets_verify_cert(self):
-        checked = warehouse.impala_tls_args({"use_ssl": True, "verify_ssl": True}, has_verify_cert=False)
-        self.assertNotIn("verify_cert", checked)
-        self.assertTrue(checked["ca_cert"])  # a CA file is what turns checking on in old versions
+        with self.assertRaisesRegex(BadRequest, "before 0.23"):
+            warehouse.impala_tls_args({"use_ssl": True, "verify_ssl": True}, has_verify_cert=False)  # ca_cert fails over HTTP
         self.assertEqual(warehouse.impala_tls_args({"use_ssl": True, "verify_ssl": False}, has_verify_cert=False), {})
 
     def test_no_tls_options_without_ssl(self):
@@ -41,14 +40,14 @@ class ImpalaTlsTests(unittest.TestCase):
             self.assertLessEqual(set(args), accepted)
 
     def test_the_engine_is_built_without_verify_cert_for_an_old_impyla(self):
-        config = warehouse.check_config("impala", {**IMPALA})
-        for has_verify, expected in ((False, False), (True, True)):
+        for verify, has_verify, expected in ((False, False, False), (True, True, True), (False, True, True)):
+            config = warehouse.check_config("impala", {**IMPALA, "verify_ssl": verify})
             with mock.patch.object(warehouse, "_impyla_has_verify_cert", return_value=has_verify), \
                     mock.patch.object(warehouse, "create_engine") as create:
                 warehouse.build_engine("impala", config, {"password": "pw"}, "x", "", False)
             args = create.call_args.kwargs["connect_args"]
             self.assertEqual("verify_cert" in args, expected)
-            self.assertEqual("ca_cert" in args, not expected)
+            self.assertNotIn("ca_cert", args)
 
 
 class ConfigTests(unittest.TestCase):

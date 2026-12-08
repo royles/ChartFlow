@@ -34,8 +34,15 @@ class _Server:
         (self.sock if self.raw else self.httpd).close() if self.raw else (self.httpd.shutdown(), self.httpd.server_close())
 
 
-def handler(statuses):
+def handler(statuses, info=b""):
     class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if info and self.path == "/v1/info" else 404)
+            self.send_header("Content-Length", str(len(info) if info else 0))
+            self.end_headers()
+            if info and self.path == "/v1/info":
+                self.wfile.write(info)
+
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             self.send_response(statuses.get(self.path.strip("/"), 404))
@@ -96,6 +103,16 @@ class ProbeTests(unittest.TestCase):
             self.assertIn("/hs2", found)
         finally:
             server.close()
+
+    def test_a_trino_host_is_named_as_such(self):
+        server = _Server(handler({}, info=b'{"nodeVersion": {"version": "450"}, "starting": false}'))
+        try:
+            self.assertIn("Trino coordinator", probe.diagnose(config(server.port)))
+        finally:
+            server.close()
+
+    def test_a_404_is_worth_diagnosing(self):
+        self.assertTrue(probe.looks_like_hangup("HTTP code 404: Not Found"))
 
     def test_a_working_endpoint_has_nothing_to_add(self):
         server = _Server(handler({"cliservice": 200}))

@@ -220,19 +220,8 @@ def _impyla_has_verify_cert() -> bool:
         return True
 
 
-def _ca_bundle() -> str:
-    try:
-        import certifi
-
-        return certifi.where()
-    except ImportError:
-        import ssl
-
-        return ssl.get_default_verify_paths().cafile or ""
-
-
 def impala_tls_args(config: dict, has_verify_cert: bool | None = None) -> dict:
-    """The TLS options for impyla. Newer versions take verify_cert; older ones verify only when given a CA file."""
+    """The TLS options for impyla. Newer versions take verify_cert; older ones cannot check certificates over HTTP at all."""
     if not config.get("use_ssl", True):
         return {}
     verify = bool(config.get("verify_ssl", True))
@@ -242,13 +231,11 @@ def impala_tls_args(config: dict, has_verify_cert: bool | None = None) -> dict:
         return {"verify_cert": verify}
     if not verify:
         return {}
-    bundle = _ca_bundle()
-    if not bundle:
-        raise BadRequest(
-            "This version of impyla cannot turn certificate checking on without a CA file, and none was found. "
-            "Upgrade impyla (pip install -U impyla), or switch off Verify TLS certificate for this data source."
-        )
-    return {"ca_cert": bundle}
+    raise BadRequest(
+        "This version of impyla (before 0.23) cannot check the server certificate over an HTTP endpoint, and fails with "
+        "'Server authentication is not supported with HTTP endpoints'. Upgrade impyla (pip install -U impyla; this app "
+        "pins 0.24.0), or switch off Verify the server certificate for this data source."
+    )
 
 
 def trino_connect_args(config: dict, do_as_user: str = "") -> dict:

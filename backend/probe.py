@@ -13,12 +13,31 @@ import ssl
 TIMEOUT = 8
 _PATHS = ("cliservice", "hs2", "")
 _HANGUP = ("remotedisconnected", "closed connection without response", "connection reset", "badstatusline", "eof occurred",
-           "connection aborted", "broken pipe")
+           "connection aborted", "broken pipe", "http code 404", "404: not found")
 
 
 def looks_like_hangup(text: str) -> bool:
     lowered = str(text).lower()
     return any(marker in lowered for marker in _HANGUP)
+
+
+def _is_trino(host: str, port: int, use_ssl: bool, verify: bool) -> bool:
+    """Trino coordinators answer GET /v1/info with JSON that names the node version."""
+    try:
+        if use_ssl:
+            context = ssl.create_default_context()
+            if not verify:
+                context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+            conn = http.client.HTTPSConnection(host, port, timeout=TIMEOUT, context=context)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=TIMEOUT)
+        conn.request("GET", "/v1/info")
+        response = conn.getresponse()
+        body = response.read(4096).decode("utf-8", "replace")
+        conn.close()
+        return response.status == 200 and "nodeVersion" in body
+    except (http.client.HTTPException, OSError):
+        return False
 
 
 def diagnose(config: dict, username: str = "", password: str = "") -> str:
@@ -55,8 +74,11 @@ def diagnose(config: dict, username: str = "", password: str = "") -> str:
         if mine in (401, 403):
             return f"The server answered {mine} at /{path}: the user name or password was refused. Use the workload user name and password."
         if mine == 404:
+            if _is_trino(host, port, use_ssl, verify):
+                return f"{host}:{port} is a Trino coordinator, not an Impala endpoint. Choose Trino as the kind of data source."
             works = [name for name, outcome in outcomes.items() if isinstance(outcome, int) and outcome != 404]
-            return f"The server answered 404 at /{path}: the HTTP path is wrong." + (f" /{works[0]} answers, so try that." if works else "")
+            return f"The server answered 404 at /{path}: the HTTP path is wrong." + (
+                f" /{works[0]} answers, so try that." if works else " No usual path answers, so check that the host is the Impala virtual warehouse's own (from its JDBC URL).")
         return ""  # the endpoint answers; the problem is later, so keep the original error
     works = [name for name, outcome in outcomes.items() if isinstance(outcome, int) and outcome != 404]
     if works:
