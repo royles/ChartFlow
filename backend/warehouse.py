@@ -125,6 +125,32 @@ def schemas_of(kind: str, config: dict) -> list[str]:
     return chosen or ([default_schema(kind, config)] if default_schema(kind, config) else [])
 
 
+def parse_jdbc(url: str) -> dict:
+    """The connection details in a Cloudera JDBC URL, as copied from a virtual warehouse or Data Hub endpoint.
+
+    jdbc:hive2://host[:port]/database;transportMode=http;httpPath=cliservice;ssl=true. Only what the URL states is returned.
+    """
+    text = str(url or "").strip()
+    match = re.match(r"^jdbc:(?:hive2|impala)://([^/;?]+)(?:/([^;?]*))?(.*)$", text, re.I)
+    if not match:
+        raise BadRequest("That does not look like a JDBC URL. It starts jdbc:hive2:// or jdbc:impala://.")
+    hostport, database, rest = match.groups()
+    host, _, port = hostport.rpartition(":") if re.search(r":\d+$", hostport) else (hostport, "", "")
+    out: dict = {"host": host}
+    if port:
+        out["port"] = int(port)
+    if database:
+        out["database"] = database
+    options = {key.strip().lower(): value.strip() for key, _, value in (part.partition("=") for part in re.split(r"[;?&]", rest) if "=" in part)}
+    if options.get("httppath"):
+        out["http_path"] = options["httppath"].strip("/")
+    if "ssl" in options:
+        out["use_ssl"] = options["ssl"].lower() in ("1", "true", "yes")
+    if options.get("transportmode", "http" if options.get("httppath") else "binary").lower() != "http":
+        raise BadRequest("This URL uses a binary transport. ChartFlow connects over HTTP: copy the JDBC URL of a virtual warehouse or Data Hub endpoint that has transportMode=http.")
+    return out
+
+
 def check_config(kind: str, config: dict, browsing: bool = False) -> dict:
     """Normalise and validate a connection form. Raises BadRequest for anything unusable.
 
@@ -133,6 +159,8 @@ def check_config(kind: str, config: dict, browsing: bool = False) -> dict:
         raise BadRequest(f"kind must be one of: {', '.join(KINDS)}.")
     if kind == "sample":
         return {}
+    if str(config.get("host") or "").strip().lower().startswith("jdbc:"):
+        config = {**config, **parse_jdbc(config["host"])}
     text = {key: str(config.get(key) or "").strip() for key in ("host", "database", "catalog", "schema", "http_path", "username", "data_connection")}
     if kind == "impala" and text["data_connection"]:
         out = {"data_connection": text["data_connection"], "database": text["database"]}

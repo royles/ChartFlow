@@ -148,12 +148,26 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
   const [useConnection, setUseConnection] = useState(Boolean(config.data_connection))
   const [test, setTest] = useState(null)
   const [testing, setTesting] = useState(false)
+  const [lastTest, setLastTest] = useState(null)
   const set = (name) => (event) => {
     const value = event.target.type === "checkbox" ? event.target.checked : event.target.value
     setConfig((current) => ({ ...current, [name]: value }))
     setTest(null)
   }
+  const [pasted, setPasted] = useState("")
   const auth = config.auth
+
+  async function fromUrl(value) {
+    setPasted("")
+    try {
+      const found = await api.parseJdbc(value)
+      setConfig((current) => ({ ...current, ...found, port: found.port || current.port }))
+      setPasted(`Filled in from the URL: ${Object.keys(found).join(", ").replace("http_path", "HTTP path").replace("use_ssl", "TLS")}.`)
+    } catch (err) {
+      setPasted(err.message)
+    }
+    setTest(null)
+  }
   const password = auth === "ldap" || auth === "basic"
   const direct = !(kind === "impala" && useConnection)
   const reachable = kind === "impala" && useConnection ? Boolean(config.data_connection) : Boolean(config.host)
@@ -170,9 +184,12 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
     setTesting(true)
     setTest(null)
     try {
-      setTest(await api.testConnection({ id: sourceId, kind, config: normalise(config, useConnection), secrets }))
+      const result = await api.testConnection({ id: sourceId, kind, config: normalise(config, useConnection), secrets })
+      setTest(result)
+      setLastTest(result)
     } catch (err) {
       setTest({ ok: false, detail: err.message })
+      setLastTest({ ok: false, detail: err.message })
     } finally {
       setTesting(false)
     }
@@ -205,8 +222,20 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
       {direct ? (
         <>
           <div className="split">
-            <Field label="Host" hint={kind === "impala" ? "Coordinator host of the Impala virtual warehouse, without https://." : "Trino coordinator host, without https://."}>
-              <input value={config.host} onChange={set("host")} placeholder="coordinator-abc.dw-env.example.cloudera.site" />
+            <Field
+              label="Host"
+              hint={
+                pasted ||
+                (kind === "impala"
+                  ? "The host name from the warehouse's JDBC URL (Impala or Hive virtual warehouse, or Data Hub), without https://. Or paste the whole JDBC URL here."
+                  : "Trino coordinator host, without https://.")
+              }
+            >
+              <input
+                value={config.host}
+                onChange={(event) => (kind === "impala" && /^jdbc:/i.test(event.target.value.trim()) ? fromUrl(event.target.value) : set("host")(event))}
+                placeholder="coordinator-abc.dw-env.example.cloudera.site"
+              />
             </Field>
             <Field label="Port">
               <input type="number" min={1} max={65535} value={config.port} onChange={set("port")} />
@@ -214,7 +243,7 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
           </div>
           {kind === "impala" ? (
             <div className="split">
-              <Field label="HTTP path" hint="cliservice for a Cloudera virtual warehouse.">
+              <Field label="HTTP path" hint="cliservice for a Data Warehouse virtual warehouse. For Data Hub use the httpPath in its JDBC URL, e.g. my-cluster/cdp-proxy-api/hive.">
                 <input value={config.http_path} onChange={set("http_path")} placeholder="cliservice" />
               </Field>
               <Field label="Database" hint="Default database. Focus the box to list the databases.">
@@ -289,6 +318,7 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
           <PickOne label="Database" value={config.database} onPick={pick("database")} choices={schemas} placeholder="default" noun="database" optional />
         </Field>
       )}
+      <AuthAdvice kind={kind} config={normalise(config, useConnection)} secretsSet={{ password: Boolean(secrets.password || secretsSet?.password), token: Boolean(secrets.token || secretsSet?.token) }} test={lastTest} />
       <Field group label="Schemas to read (optional)" hint={`Whose tables become available: tick them once listed, or type names separated by commas. Blank reads the default ${kind === "impala" ? "database" : "schema"}.`}>
         <PickMany value={config.schemas} onPick={pick("schemas")} choices={schemas} noun={noun} />
       </Field>
@@ -314,6 +344,62 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
         {test ? <Result result={test} /> : null}
       </div>
     </>
+  )
+}
+
+const ADVICE_MARK = { warn: "Check", tip: "Tip", info: "Note", llm: "LLM" }
+
+// Recommendations for the sign-in settings, refreshed as the form is edited: fixed rules a moment after each change, and
+// the LLM once typing has paused. Only the non-secret settings are sent, with whether a password or token is entered.
+function AuthAdvice({ kind, config, secretsSet, test }) {
+  const [advice, setAdvice] = useState({ rules: [], llm: [], llm_enabled: false, llm_error: "" })
+  const [asking, setAsking] = useState(false)
+  const stamp = JSON.stringify([kind, config, secretsSet, test?.detail || "", test?.ok])
+  useEffect(() => {
+    if (!config.host && !config.data_connection) {
+      setAdvice({ rules: [], llm: [], llm_enabled: false, llm_error: "" })
+      return undefined
+    }
+    let stale = false
+    const body = { kind, config, secrets_set: secretsSet, test: test ? { ok: test.ok, detail: test.detail } : null }
+    const quick = setTimeout(() => {
+      api.adviseSignIn({ ...body, llm: false }).then((found) => !stale && setAdvice((current) => ({ ...found, llm: current.llm }))).catch(() => {})
+    }, 300)
+    const slow = setTimeout(() => {
+      setAsking(true)
+      api
+        .adviseSignIn({ ...body, llm: true })
+        .then((found) => !stale && setAdvice(found))
+        .catch(() => {})
+        .finally(() => !stale && setAsking(false))
+    }, 1600)
+    return () => {
+      stale = true
+      clearTimeout(quick)
+      clearTimeout(slow)
+      setAsking(false)
+    }
+  }, [stamp])
+
+  const items = [...advice.rules, ...advice.llm]
+  if (!items.length && !asking && !advice.llm_error) return null
+  return (
+    <section className="advice" aria-label="Sign-in suggestions">
+      <h3>
+        Sign-in suggestions {asking ? <small className="muted" role="status">asking the LLM…</small> : null}
+      </h3>
+      {items.length ? (
+        <ul aria-live="polite">
+          {items.map((item) => (
+            <li key={item.text} className={item.level}>
+              <b>{ADVICE_MARK[item.level]}</b> {item.text}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {advice.llm_error ? <p className="muted tiny">{advice.llm_error}</p> : null}
+      <p className="muted tiny">Suggestions, not checks against your server. Passwords and tokens are never sent to the LLM; only the settings above are.</p>
+    </section>
   )
 }
 

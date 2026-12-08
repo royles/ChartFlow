@@ -234,6 +234,20 @@ def connection_choices(payload: dict) -> dict:
     return _call(lambda: service.connection_choices(payload))
 
 
+@app.post("/api/data-sources/advise")
+def advise_sign_in(payload: dict) -> dict:
+    """Recommendations for configuring sign-in, from fixed rules and, when `llm` is true, from the LLM. No secrets are sent."""
+    from backend import auth_advice
+
+    return _call(lambda: auth_advice.advise(payload, bool(payload.get("llm"))))
+
+
+@app.post("/api/data-sources/parse-url")
+def parse_jdbc_url(payload: dict) -> dict:
+    """The host, port, database, HTTP path and TLS setting in a pasted Cloudera JDBC URL."""
+    return _call(lambda: service.parse_jdbc_url(payload))
+
+
 @app.get("/api/data-sources/{ref}")
 def get_data_source(ref: str) -> dict:
     return _call(lambda: service.get_data_source(ref))

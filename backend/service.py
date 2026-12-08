@@ -204,6 +204,10 @@ def connection_choices(payload: dict) -> dict:
     return warehouse.choices(*_form(payload, browsing=what == "catalogs"), what=what)
 
 
+def parse_jdbc_url(payload: dict) -> dict:
+    return warehouse.parse_jdbc(payload.get("url"))
+
+
 def ensure_sample() -> None:
     """The bundled sample warehouse is always available as a data source."""
     if db.one("SELECT id FROM data_sources WHERE kind = 'sample'"):

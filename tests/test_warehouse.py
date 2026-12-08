@@ -50,6 +50,28 @@ class ImpalaTlsTests(unittest.TestCase):
             self.assertNotIn("ca_cert", args)
 
 
+class JdbcUrlTests(unittest.TestCase):
+    def test_a_data_warehouse_url(self):
+        url = "jdbc:hive2://hs2-aws-2-hive.env-k5ip0r.dw.ylcu-atmi.cloudera.site/default;transportMode=http;httpPath=cliservice;ssl=true;retries=3;"
+        self.assertEqual(warehouse.parse_jdbc(url), {"host": "hs2-aws-2-hive.env-k5ip0r.dw.ylcu-atmi.cloudera.site", "database": "default", "http_path": "cliservice", "use_ssl": True})
+
+    def test_a_data_hub_url_keeps_the_whole_path(self):
+        url = "jdbc:hive2://man-az-1-master0.man-azur.xcu2-8y8x.dev.cldr.work:8443/;ssl=true;transportMode=http;httpPath=man-az-1/cdp-proxy-api/hive"
+        found = warehouse.parse_jdbc(url)
+        self.assertEqual((found["host"], found["port"], found["http_path"]), ("man-az-1-master0.man-azur.xcu2-8y8x.dev.cldr.work", 8443, "man-az-1/cdp-proxy-api/hive"))
+        self.assertNotIn("database", found)
+
+    def test_it_can_be_pasted_straight_into_the_host(self):
+        config = warehouse.check_config("impala", {"host": "jdbc:hive2://h.example.com/sales;transportMode=http;httpPath=cliservice;ssl=true", "username": "ana", "auth": "ldap"})
+        self.assertEqual((config["host"], config["database"], config["http_path"], config["port"]), ("h.example.com", "sales", "cliservice", 443))
+
+    def test_things_that_are_not_http_urls_are_explained(self):
+        with self.assertRaisesRegex(BadRequest, "does not look like"):
+            warehouse.parse_jdbc("postgres://x")
+        with self.assertRaisesRegex(BadRequest, "binary transport"):
+            warehouse.parse_jdbc("jdbc:hive2://h:10000/default;transportMode=binary")
+
+
 class ConfigTests(unittest.TestCase):
     def test_impala_defaults(self):
         config = warehouse.check_config("impala", IMPALA)
