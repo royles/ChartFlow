@@ -106,6 +106,8 @@ export function Dashboard({ id }) {
   const [said, setSaid] = useState("")
   const [dragged, setDragged] = useState(null)
   const [details, setDetails] = useState(false)
+  const [undo, setUndo] = useState(null)
+  const undoTimer = useRef(null)
   const focusAfter = useRef(null)
 
   useEffect(() => {
@@ -128,8 +130,10 @@ export function Dashboard({ id }) {
       const next = await work()
       if (next) setBoard(next)
       if (announce) setSaid(typeof announce === "function" ? announce(next) : announce)
+      return true
     } catch (err) {
       setError(err.message)
+      return false
     } finally {
       setBusy("")
     }
@@ -165,16 +169,36 @@ export function Dashboard({ id }) {
     }, `${tile.title} updated.`)
   }
 
-  function remove(tile) {
-    if (!window.confirm(`Take “${tile.title}” off this dashboard?`)) return
+  function remove(tile, index) {
+    const before = tiles.map((item) => ({ id: item.id, width: item.width }))
+    const kept = { interaction_id: tile.interaction_id, hint: tile.hint, title: tile.title, width: tile.width, height: tile.height }
     run("tile", async () => {
       await api.removeTile(board.id, tile.id)
       return api.getDashboard(board.id)
-    }, `${tile.title} removed.`)
+    }, `${tile.title} removed. The layout was updated.`).then((ok) => {
+      if (!ok) return
+      setUndo({ title: tile.title, index, kept, before })
+      clearTimeout(undoTimer.current)
+      undoTimer.current = setTimeout(() => setUndo(null), 12000)
+    })
+  }
+
+  function undoRemove() {
+    const { kept, index, before, title } = undo
+    setUndo(null)
+    run("tile", async () => {
+      const added = await api.addTile(board.id, kept)
+      await api.updateTile(board.id, added.id, { position: index })
+      for (const item of before) {
+        const now = (await api.getDashboard(board.id)).tiles.find((tile) => tile.id === item.id)
+        if (now && now.width !== item.width) await api.updateTile(board.id, item.id, { width: item.width })
+      }
+      return api.getDashboard(board.id)
+    }, `${title} put back.`)
   }
 
   function saveDetails(title, description) {
-    return run("details", () => api.updateDashboard(board.id, { title, description }), "Title and description saved.").then(() => setDetails(false))
+    return run("details", () => api.updateDashboard(board.id, { title, description }), "Title and description saved.").then((ok) => ok && setDetails(false))
   }
 
   async function removeBoard() {
@@ -236,6 +260,17 @@ export function Dashboard({ id }) {
         {said}
       </p>
       {error ? <p className="banner" role="alert">{error}</p> : null}
+      {undo ? (
+        <p className="undo-bar">
+          “{undo.title}” removed.
+          <button type="button" className="ghost small" onClick={undoRemove}>
+            Undo
+          </button>
+          <button type="button" className="ghost small icon" aria-label="Dismiss" onClick={() => setUndo(null)}>
+            <Icon name="close" size={13} />
+          </button>
+        </p>
+      ) : null}
       {tiles.length > board.suggested_tiles ? (
         <p className="hint-note">
           Dashboards are easiest to take in with up to {board.suggested_tiles} charts. Consider moving some to another dashboard.
@@ -259,7 +294,7 @@ export function Dashboard({ id }) {
               dragging={dragged === index}
               onMove={move}
               onChange={change}
-              onRemove={remove}
+              onRemove={() => remove(tile, index)}
               onDragStart={() => setDragged(index)}
               onDrop={() => drop(index)}
               onDragEnd={() => setDragged(null)}
@@ -327,6 +362,9 @@ function Tile({ tile, index, count, editing, busy, dragging, onMove, onChange, o
       <header className="tile-head">
         <h2 id={headingId}>{tile.title}</h2>
         <p className="muted tiny">{meta.join(" · ")}</p>
+        <button type="button" className="tile-remove" disabled={busy} aria-label={`Remove ${tile.title} from the dashboard`} title="Remove from dashboard" onClick={() => onRemove(tile)}>
+          <Icon name="close" size={14} />
+        </button>
       </header>
       {editing ? (
         <div className="tile-tools" role="group" aria-label={`Layout of ${tile.title}`}>
@@ -366,9 +404,6 @@ function Tile({ tile, index, count, editing, busy, dragging, onMove, onChange, o
             }}
           >
             Rename
-          </button>
-          <button type="button" className="ghost small icon" disabled={busy} aria-label={`Remove ${tile.title}`} onClick={() => onRemove(tile)}>
-            <Icon name="trash" size={14} />
           </button>
         </div>
       ) : null}

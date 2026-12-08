@@ -27,6 +27,10 @@ h2 { font-size: 14px; margin: 0 0 6px; }
 .tile { grid-column: span 12; border: 1px solid #d4d4d8; border-radius: 8px; padding: 10px 12px; min-width: 0; }
 [data-theme="dark"] .tile { border-color: #3f3f46; }
 .tile details { font-size: 12px; margin-top: 4px; }
+.table-wrap { overflow: auto; max-height: 20rem; }
+table { border-collapse: collapse; font-size: 12px; }
+th, td { text-align: left; padding: 3px 8px; border-bottom: 1px solid #d4d4d8; white-space: nowrap; }
+[data-theme="dark"] th, [data-theme="dark"] td { border-color: #3f3f46; }
 .warn { color: #9a3412; font-size: 12px; margin: 0 0 6px; }
 [data-theme="dark"] .warn { color: #fdba74; }
 @media (min-width: 560px) { .tile.w3, .tile.w4 { grid-column: span 6; } .tile.w6, .tile.w8 { grid-column: span 12; } }

@@ -131,6 +131,21 @@ class DashboardApiTests(unittest.TestCase):
         got = self.http.get(f"/api/dashboards/{board}").json()
         self.assertEqual((got["title"], got["description"]), ("After", "For finance."))
 
+    def test_removing_a_chart_refills_its_row_and_later_rows_move_up(self):
+        board = self.board("Gaps")
+        kpis = [self.add(board, self.chart(sql, q)) for sql, q in ((TOTAL, "a"), (ORDERS, "b"), (TOTAL, "c"))]
+        self.assertEqual([t["width"] for t in kpis], [3, 3, 3])
+        line = self.add(board, self.chart(MONTHLY, "m"))
+        self.http.post(f"/api/dashboards/{board}/arrange")
+        before = {t["id"]: t["width"] for t in self.http.get(f"/api/dashboards/{board}").json()["tiles"]}
+        self.assertEqual(before[kpis[0]["id"]], 4)
+        self.assertEqual(self.http.delete(f"/api/dashboards/{board}/tiles/{kpis[1]['id']}").status_code, 204)
+        after = {t["id"]: t["width"] for t in self.http.get(f"/api/dashboards/{board}").json()["tiles"]}
+        self.assertEqual([after[kpis[0]["id"]], after[kpis[2]["id"]]], [6, 6])
+        self.assertEqual(after[line["id"]], before[line["id"]])
+        self.assertEqual(self.http.delete(f"/api/dashboards/{board}/tiles/{kpis[0]['id']}").status_code, 204)
+        self.assertEqual(self.http.get(f"/api/dashboards/{board}").json()["tiles"][0]["width"], 12)
+
     def test_a_tile_keeps_the_chart_as_drawn_in_the_chat(self):
         board = self.board("Drawn as shown")
         interaction = self.chart(CHANNELS, "Revenue by channel")

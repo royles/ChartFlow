@@ -234,7 +234,9 @@ def app_dashboard(board: dict) -> dict:
     return {
         "title": board["title"], "description": board["description"],
         "tiles": [{"title": tile["title"], "width": tile["width"], "height": tile["height"], "error": tile["error"],
-                   "chart": app_chart(tile["chart"] or {})} for tile in board["tiles"]],
+                   "chart": app_chart(tile["chart"] or {}),
+                   **({} if (tile["chart"] or {}).get("spec") else {"columns": [c.get("name") for c in tile["columns"]], "rows": tile["rows"][:25]})}
+                  for tile in board["tiles"]],
     }
 
 

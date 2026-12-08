@@ -279,9 +279,30 @@ def _fill(row: list[list]) -> None:
             return
 
 
+def _row_of(tiles: list[dict], tile_id: str) -> list[dict]:
+    """The tiles on the grid row that holds `tile_id`, found the way the page wraps them: in order, 12 columns to a row."""
+    rows, row, used = [], [], 0
+    for item in tiles:
+        if row and used + item["width"] > 12:
+            rows.append(row)
+            row, used = [], 0
+        row.append(item)
+        used += item["width"]
+    rows.append(row)
+    return next(row for row in rows if any(item["id"] == tile_id for item in row))
+
+
 def remove_tile(dashboard_id: str, tile_id: str) -> None:
+    """Take a chart off. The charts left on its row are widened to fill the space, and later rows move up."""
     tile = _tile_row(dashboard_id, tile_id)
+    neighbours = [item for item in _row_of(_tiles(tile["dashboard_id"]), tile["id"]) if item["id"] != tile["id"]]
     db.execute("DELETE FROM dashboard_tiles WHERE id = ?", (tile["id"],))
+    if neighbours:
+        row = [[item, item["width"], item["height"]] for item in neighbours]
+        _fill(row)
+        with db.connection() as conn:
+            for item, width, _ in row:
+                conn.execute("UPDATE dashboard_tiles SET width = ? WHERE id = ?", (width, item["id"]))
     _touch(tile["dashboard_id"])
 
 

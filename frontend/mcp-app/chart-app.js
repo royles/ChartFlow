@@ -102,7 +102,9 @@ async function drawDashboard(board) {
       const { title, ...untitled } = tile.chart.spec
       pending.push(embedChart(host, { ...tile.chart, spec: untitled }, TILE_HEIGHTS[tile.height]))
     } else {
-      section.append(element("p", { className: "muted", textContent: tile.chart?.description || "This chart is a table; open the dashboard in ChartFlow to see it." }))
+      const head = element("tr", {}, (tile.columns || []).map((name) => element("th", { textContent: name })))
+      const body = (tile.rows || []).map((row) => element("tr", {}, row.map((value) => element("td", { textContent: value === null ? "" : String(value) }))))
+      section.append(element("div", { className: "table-wrap" }, [element("table", {}, [element("thead", {}, [head]), element("tbody", {}, body)])]))
     }
     grid.append(section)
   })

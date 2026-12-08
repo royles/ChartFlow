@@ -835,3 +835,17 @@ table.grid td.row-actions button + button { margin-left: 0.35rem; }
 .board-blurb { color: var(--muted); font-size: 0.85rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .find-board { display: grid; gap: 0.2rem; max-width: 28rem; }
 .find-board label { font-weight: 600; font-size: 0.85rem; }
+
+/* The remove button is only drawn while the pointer is over the chart, or something inside it has focus. */
+.tile { position: relative; }
+.tile-remove {
+  position: absolute; top: 0.4rem; right: 0.45rem; width: 1.7rem; height: 1.7rem; padding: 0; border-radius: 50%;
+  background: var(--surface); color: var(--muted); border: 1px solid var(--border-strong);
+  opacity: 0; pointer-events: none; transition: opacity 0.12s;
+}
+.tile:hover .tile-remove, .tile:focus-within .tile-remove { opacity: 1; pointer-events: auto; }
+.tile-remove:hover { background: var(--danger-soft); color: var(--danger); border-color: var(--danger); }
+.tile-head { padding-right: 2rem; }
+@media (hover: none) { .tile-remove { opacity: 1; pointer-events: auto; } }
+@media (prefers-reduced-motion: reduce) { .tile-remove { transition: none; } }
+.undo-bar { display: flex; align-items: center; gap: 0.4rem; margin: 0; padding: 0.3rem 0.7rem; border-radius: var(--radius); background: var(--sunken); border: 1px solid var(--border); font-size: 0.85rem; }

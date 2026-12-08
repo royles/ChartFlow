@@ -118,7 +118,7 @@ def _content(reply: tools.Reply, ctx: Context | None = None):
     """Hosts that support MCP Apps get the chart for the interactive view, and no PNG; other hosts get the PNG."""
     if reply.dashboard is not None:
         return _dashboard_content(reply, ctx)
-    if reply.chart is not None and ctx is not None and client_supports_apps(ctx):
+    if reply.chart is not None and reply.chart.get("spec") and ctx is not None and client_supports_apps(ctx):
         data = dict(reply.data)
         data["chart"] = {key: value for key, value in data["chart"].items() if key != "vega_lite_spec"}
         data["chart"]["display"] = tools.INTERACTIVE_NOTE
