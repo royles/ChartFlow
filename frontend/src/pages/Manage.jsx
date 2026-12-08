@@ -322,17 +322,44 @@ function Builder({ source, tables }) {
     }
   }
 
+  // Every change to the fields writes the SQL again. The form follows the table a moment after it changes, so wait
+  // until its columns belong to this table.
+  const current = Boolean(table) && [form.measure, form.dimension].every((name) => !name || table.columns.some((item) => item.name === name))
+  useEffect(() => {
+    if (!current) return
+    let stale = false
+    const timer = setTimeout(async () => {
+      try {
+        const out = await api.builder(source.id, { table_id: tableId, ...form, grain: isDate ? form.grain : "" })
+        if (!stale) {
+          setSql(out.sql)
+          setError("")
+          run("auto", out.sql)
+        }
+      } catch (err) {
+        if (!stale) setError(err.message)
+      }
+    }, 200)
+    return () => {
+      stale = true
+      clearTimeout(timer)
+    }
+  }, [tableId, form, isDate, current])
+
+  const drawing = useRef(0)
   async function run(type = "auto", text = sql) {
     const query = text || (await write())
     if (!query) return
+    const turn = ++drawing.current
     setBusy(true)
     setError("")
     try {
-      setResult(await api.chart(source.id, { sql: query, type, question }))
+      const out = await api.chart(source.id, { sql: query, type, question })
+      if (turn === drawing.current) setResult(out)
     } catch (err) {
-      setError(err.message)
+      if (turn === drawing.current) setError(err.message)
     } finally {
-      setBusy(false)
+      if (turn === drawing.current) setBusy(false)
     }
   }
 
@@ -393,10 +420,7 @@ function Builder({ source, tables }) {
             </select>
           </Field>
         </div>
-        <button type="button" className="secondary" onClick={write}>
-          Write the SQL
-        </button>
-        <Field label={`SQL (${source.dialect})`} hint="Edit freely. One SELECT, on tables that are switched on.">
+        <Field label={`SQL (${source.dialect})`} hint="Written, and charted, from the fields above whenever they change. Edit freely, then run: one SELECT, on tables that are switched on.">
           <textarea className="sql-box" rows={9} value={sql} onChange={(event) => setSql(event.target.value)} spellCheck={false} />
         </Field>
         <Field label="What is this for? (optional)" hint="Helps pick the chart, e.g. “share of revenue” suggests a donut.">
