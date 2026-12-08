@@ -312,6 +312,8 @@ def refresh(dashboard_id: str, source_kind: str = "api") -> dict:
     for tile in _tiles(board["id"]):
         try:
             answer = audit.get_row(tile["interaction_id"])
+            if answer.get("sql") and not answer.get("source_id"):
+                raise BadRequest("This chart was drawn from data provided in the request, which is not kept, so it cannot be run again.")
             if not answer.get("sql") or not answer.get("source_id"):
                 raise BadRequest("This chart has no query to run again.")
             hint = dict(tile["hint"] or {})

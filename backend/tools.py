@@ -112,39 +112,57 @@ def run_query(data_source: str, sql: str, max_rows: int = 100, source: str = "mc
     })
 
 
+def _with_origin(chart: dict, origin: dict) -> dict:
+    """Data that came with the request says so beside the chart. A data source's name is not repeated there."""
+    if origin["kind"] == "data_source":
+        return chart
+    return {**chart, "notes": [*(chart.get("notes") or []), origin["text"]]}
+
+
 def render_chart(
-    data_source: str, sql: str, chart_type: str = "auto", x: str = "", y: str = "", color: str = "", title: str = "",
+    data_source: str = "", sql: str = "", chart_type: str = "auto", x: str = "", y: str = "", color: str = "", title: str = "",
     question: str = "", source: str = "mcp", sort_x: str = "auto", sort_y: str = "auto", error_bars: str = "off", forecast: str = "0",
+    csv: str = "",
 ) -> Reply:
-    """Run SQL and draw it as the chart that fits the data. chart_type is used only if it fits the data shape."""
+    """Run SQL and draw it as the chart that fits the data. chart_type is used only if it fits the data shape.
+
+    With `csv` and no data source, the data passed with the request is the only data: the reply names no data source.
+    """
+    if not str(sql or "").strip():
+        raise BadRequest("Pass the SELECT to run as sql.")
     hint = {"type": chart_type or "auto", "x": x, "y": y, "color": color, "title": title,
             "sort_x": sort_x, "sort_y": sort_y, "error_bars": error_bars, "forecast": forecast}
-    out = service.make_chart(data_source, sql, hint, question, source)
-    summary = _chart_reply(out["chart"], out["row_count"])
+    out = service.make_chart(data_source, sql, hint, question, source, files=[{"name": "data.csv", "content": csv}] if csv.strip() else None)
+    chart = _with_origin(out["chart"], out["data_origin"])
+    summary = _chart_reply(chart, out["row_count"])
     rows, cut = _trim_rows(out["rows"])
     return Reply({
-        "interaction_id": out["interaction_id"], "sql": out["sql"], "row_count": out["row_count"], "truncated": out["truncated"],
-        "columns": out["columns"], "rows": rows[:50], "chart": summary,
+        "interaction_id": out["interaction_id"], "data_origin": out["data_origin"], "sql": out["sql"], "row_count": out["row_count"],
+        "truncated": out["truncated"], "columns": out["columns"], "rows": rows[:50], "chart": summary,
         "accessibility": out["accessibility"],
-    }, chart=out["chart"])
+    }, chart=chart)
 
 
-def ask_for_chart(data_source: str, question: str, csv: str = "", source: str = "mcp") -> Reply:
-    """Let the built-in LLM write the query, draw the chart and explain it. `csv` is optional data to query with the source's tables."""
+def ask_for_chart(data_source: str = "", question: str = "", csv: str = "", source: str = "mcp") -> Reply:
+    """Let the built-in LLM write the query, draw the chart and explain it. `csv` is optional data to query with the source's tables.
+
+    With `csv` and no data source, the data passed with the request is the only data: the reply names no data source.
+    """
     out = service.ask(data_source, question, source, files=[{"name": "data.csv", "content": csv}] if csv.strip() else None)
     if out["mode"] != "llm":
         return Reply({
-            "mode": out["mode"], "interaction_id": out.get("interaction_id"), "message": out["narrative"],
+            "mode": out["mode"], "interaction_id": out.get("interaction_id"), "data_origin": out["data_origin"], "message": out["narrative"],
             "suggested_tables": [{"table": t.get("qualified") or t["table"], "columns": [c["name"] for c in t["columns"]], "score": t["score"]} for t in out["tables"]],
         })
-    summary = _chart_reply(out["chart"], out["row_count"])
+    chart = _with_origin(out["chart"], out["data_origin"])
+    summary = _chart_reply(chart, out["row_count"])
     rows, cut = _trim_rows(out["rows"])
     return Reply({
-        "mode": "llm", "interaction_id": out["interaction_id"], "narrative": out["narrative"], "sql": out["sql"],
+        "mode": "llm", "interaction_id": out["interaction_id"], "data_origin": out["data_origin"], "narrative": out["narrative"], "sql": out["sql"],
         "assumptions": out["assumptions"], "row_count": out["row_count"], "truncated": out["truncated"], "columns": out["columns"],
         "rows": rows[:50], "chart": summary, "accessibility": (out["review"] or {}).get("checks"),
         "review": "pending: call review_chart for the judge's verdict" if out["reviewing"] else "not requested",
-    }, chart=out["chart"])
+    }, chart=chart)
 
 
 def review_chart(interaction_id: str, source: str = "mcp") -> Reply:
@@ -254,13 +272,14 @@ CATALOG = [
     {"name": "run_query", "description": "Run a read-only SELECT in the source's dialect and get rows plus the recommended chart.",
      "params": [{"name": "data_source", "type": "string", "required": True}, {"name": "sql", "type": "text", "required": True},
                 {"name": "max_rows", "type": "integer", "default": 100}], "fn": run_query},
-    {"name": "render_chart", "description": "Run SQL and draw the chart that fits the data. Returns a PNG, the Vega-Lite spec and accessibility checks.",
-     "params": [{"name": "data_source", "type": "string", "required": True}, {"name": "sql", "type": "text", "required": True},
+    {"name": "render_chart", "description": "Run SQL and draw the chart that fits the data. Returns a PNG, the Vega-Lite spec and accessibility checks. Pass csv instead of a data source to chart data you already hold.",
+     "params": [{"name": "data_source", "type": "string", "required": False, "help": "Leave empty when passing csv"}, {"name": "sql", "type": "text", "required": True},
+                {"name": "csv", "type": "text", "required": False, "help": "Data from the request, header row first; queried as the table uploaded_data"},
                 {"name": "chart_type", "type": "string", "default": "auto", "help": "auto, bar, grouped_bar, stacked_bar, line, area, scatter, donut, heatmap, histogram, kpi, table"},
                 {"name": "x", "type": "string"}, {"name": "y", "type": "string"}, {"name": "color", "type": "string"},
                 {"name": "title", "type": "string"}, {"name": "question", "type": "string", "help": "The question this answers; helps choose the chart"}], "fn": render_chart},
     {"name": "ask_for_chart", "description": "Ask in plain English. The app's LLM finds the data, writes the SQL, draws the chart and explains it.",
-     "params": [{"name": "data_source", "type": "string", "required": True}, {"name": "question", "type": "text", "required": True}, {"name": "csv", "type": "text", "required": False}], "fn": ask_for_chart},
+     "params": [{"name": "data_source", "type": "string", "required": False, "help": "Leave empty to analyse only the csv"}, {"name": "question", "type": "text", "required": True}, {"name": "csv", "type": "text", "required": False}], "fn": ask_for_chart},
     {"name": "review_chart", "description": "Have the judge model check an answer's SQL, chart and wording.",
      "params": [{"name": "interaction_id", "type": "string", "required": True}], "fn": review_chart},
     {"name": "rate_chart", "description": "Record up or down feedback on an answer.",

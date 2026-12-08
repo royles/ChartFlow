@@ -29,8 +29,8 @@ apps.add_html_resource(
 
 @apps.tool(resource_uri=mcp_app.URI, visibility=["model", "app"])
 def render_chart(
-    ctx: Context, data_source: str, sql: str, chart_type: str = "auto", x: str = "", y: str = "", color: str = "", title: str = "",
-    question: str = "", sort_x: str = "auto", sort_y: str = "auto", error_bars: str = "off", forecast: str = "0",
+    ctx: Context, sql: str, data_source: str = "", csv: str = "", chart_type: str = "auto", x: str = "", y: str = "", color: str = "",
+    title: str = "", question: str = "", sort_x: str = "auto", sort_y: str = "auto", error_bars: str = "off", forecast: str = "0",
 ):
     """Run a SELECT and draw it as the chart that fits the data. Returns the chart, the Vega-Lite spec and accessibility checks.
     Hosts that support MCP Apps show the chart to the user as an interactive chart; other hosts get a PNG image to show inline.
@@ -43,13 +43,17 @@ def render_chart(
     sort_x / sort_y: auto, asc, desc, value_desc or value_asc. error_bars: off, auto, ci, stderr or stdev; they use a standard
     deviation / standard error column or lower and upper columns when the SQL returns them, otherwise one row per observation.
     forecast: 0 (off), auto, or a number of periods ahead, for a measure over evenly spaced dates; drawn with 80% and 95% intervals.
+
+    Data you already hold (from the conversation, a file or the prompt): pass it as csv (header row first) and leave data_source
+    empty. The SQL then reads only the table uploaded_data, no data source is used or named, and data_origin in the reply says the
+    data came with the request. Use data_source for data held in the app.
     """
     return _guard(lambda: tools.render_chart(data_source, sql, chart_type, x, y, color, title, question,
-                                             sort_x=sort_x, sort_y=sort_y, error_bars=error_bars, forecast=forecast), ctx)
+                                             sort_x=sort_x, sort_y=sort_y, error_bars=error_bars, forecast=forecast, csv=csv), ctx)
 
 
 @apps.tool(resource_uri=mcp_app.URI, visibility=["model", "app"])
-def ask_for_chart(ctx: Context, data_source: str, question: str, csv: str = ""):
+def ask_for_chart(ctx: Context, question: str, data_source: str = "", csv: str = ""):
     """Ask in plain English. The app's own LLM finds the data, writes the SQL, draws the chart and explains it.
 
     Returns the chart (interactive in hosts that support MCP Apps, otherwise a PNG image to show inline), the explanation, the SQL
@@ -57,7 +61,8 @@ def ask_for_chart(ctx: Context, data_source: str, question: str, csv: str = ""):
     describe_data_source, run_query and render_chart yourself.
 
     csv is optional CSV text (header row first, up to a few thousand rows) to analyse on its own or combine with the data source's tables.
-    It is staged as a table named uploaded_data; values are used exactly as given.
+    It is staged as a table named uploaded_data; values are used exactly as given. With csv and no data_source, only that data is used:
+    no data source is shown to the LLM or named in the reply, and data_origin says the data came with the request.
     """
     return _guard(lambda: tools.ask_for_chart(data_source, question, csv), ctx)
 

@@ -24,7 +24,7 @@ _PROMPT = """You are a careful data analyst. You answer a question by writing ON
 
 {rules}
 
-Data source: {name} ({dialect_label}).
+{origin}
 Tables you can use (use these names exactly as written):
 
 {schema}
@@ -62,7 +62,7 @@ First rows:
 {rows}
 
 The app drew: {chart}.
-{assumptions}
+{assumptions}{origin}
 Reply with ONE JSON object and nothing else:
 {{"narrative": "Two to four sentences. Start with the direct answer, quoting the key numbers. Then one notable pattern or caveat. Use only numbers and values that appear in the result; never add facts from elsewhere. Say so if the result is empty or truncated.", "title": "A clear chart title of at most 70 characters"}}"""
 
@@ -129,8 +129,11 @@ def run(
     dialect = source["dialect"]
     prompt = _PROMPT.format(
         rules=dialects.rules_text(dialect),
-        name=source["name"],
-        dialect_label=dialects.get(dialect)["label"],
+        origin=(
+            "Data: the person gave you this data in their request. It is not held in any data source, so never mention a data source "
+            f"or a warehouse; call it the data you provided ({dialects.get(dialect)['label']})."
+            if source.get("kind") == "context" else f"Data source: {source['name']} ({dialects.get(dialect)['label']})."
+        ),
         schema=catalog.schema_text(shown),
         joins=("\nLikely join keys (same column in several tables): "
                + "; ".join(f"{item['column']} in {', '.join(item['tables'])}" for item in joins) + "\n") if joins else "",
@@ -203,7 +206,7 @@ def run(
     )
 
 
-def interpret(cfg: dict, question: str, sql: str, result: dict, chart: dict, assumptions: list[str]) -> dict:
+def interpret(cfg: dict, question: str, sql: str, result: dict, chart: dict, assumptions: list[str], context: bool = False) -> dict:
     """The answer in words, written after seeing the result. Returns {narrative, title}."""
     reply = models.generate(
         cfg,
@@ -216,6 +219,7 @@ def interpret(cfg: dict, question: str, sql: str, result: dict, chart: dict, ass
             rows=_rows_text(result["columns"], result["rows"], 30),
             chart=f"a {chart['type'].replace('_', ' ')} chart ({chart['reason']})",
             assumptions=("Assumptions made: " + "; ".join(assumptions) + "\n") if assumptions else "",
+            origin=("The data was given in the request, not read from a data source: call it the data provided, and never mention a data source or a warehouse.\n" if context else ""),
         ),
     )
     data = parse_json(reply)

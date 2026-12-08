@@ -353,6 +353,30 @@ def find_data(ref: str, question: str, limit: int = 6) -> dict:
 
 # --- queries and charts -----------------------------------------------------------------------
 
+CONTEXT_NAME = "Data provided in the request"
+CONTEXT_SOURCE = {"id": "", "name": CONTEXT_NAME, "dialect": "duckdb", "kind": "context", "config": {}, "owner": "", "description": ""}
+CONTEXT_TEXT = "Data provided in the request (passed in the context or the prompt), not read from any data source."
+
+
+def is_context(ref) -> bool:
+    return not str(ref or "").strip()
+
+
+def data_origin(source: dict, staged: list[dict], from_context: bool, from_source: bool) -> dict:
+    """Where the data in an answer came from, in words that name no internal data source when it came with the request."""
+    tables = [row["table_name"] for row in staged or []]
+    if source.get("kind") == "context" or (from_context and not from_source):
+        return {"kind": "context", "text": CONTEXT_TEXT, "tables": tables}
+    if from_context:
+        return {"kind": "data_source_and_context", "data_source": source["name"], "tables": tables,
+                "text": f"Data from the data source {source['name']!r} combined with data provided in the request (context or prompt)."}
+    return {"kind": "data_source", "data_source": source["name"], "text": f"Data from the data source {source['name']!r}."}
+
+
+def _no_warehouse(_sql: str):
+    raise BadRequest("Data provided in the request is analysed on its own: write the query over the uploaded table only.")
+
+
 def _execute(source: dict, sql: str, limit: int = 0, staged: list[dict] | None = None) -> dict:
     """Guard and run one query. `limit` 0 means the configured row cap. `staged` are the uploads the query may read."""
     cap = min(limit, max_rows()) if limit else max_rows()
@@ -365,11 +389,14 @@ def _execute(source: dict, sql: str, limit: int = 0, staged: list[dict] | None =
         sql, source["dialect"], allowed, warehouse.default_schema(source["kind"], config), str(config.get("catalog") or ""), cap
     )
     names = {row["table_name"] for row in staged or []}
-    if any(not schema and name in names for schema, name in checked.tables):
-        out = uploads.run(source, checked, staged, cap, query_timeout(), lambda text: warehouse.run(source, text, cap, query_timeout()))
+    mine = [not schema and name in names for schema, name in checked.tables]
+    if any(mine):
+        remote = _no_warehouse if source.get("kind") == "context" else (lambda text: warehouse.run(source, text, cap, query_timeout()))
+        out = uploads.run(source, checked, staged, cap, query_timeout(), remote)
     else:
         out = _run_leniently(source, checked.sql, cap)
     out["sql"] = checked.sql
+    out["from_context"], out["from_source"] = any(mine), not all(mine)
     return out
 
 
@@ -404,22 +431,35 @@ def run_query(ref: str, sql: str, max_rows_: int = 0) -> dict:
     }
 
 
-def make_chart(ref: str, sql: str, hint: dict | None = None, question: str = "", source_kind: str = "api") -> dict:
-    """Run SQL and draw it as the chart that fits the data, or the type asked for if it fits."""
-    source = resolve(ref)
+def make_chart(ref: str, sql: str, hint: dict | None = None, question: str = "", source_kind: str = "api", files: list | None = None) -> dict:
+    """Run SQL and draw it as the chart that fits the data, or the type asked for if it fits.
+
+    With no data source, `files` (CSV text sent with the request) is the data: it is analysed on its own and the answer
+    names no data source.
+    """
+    context = is_context(ref)
+    if context and not any(str(item.get("content") or "").strip() for item in files or [] if isinstance(item, dict)):
+        raise BadRequest("Name a data source, or pass the data with the request as csv.")
+    source = CONTEXT_SOURCE if context else resolve(ref)
     started = time.monotonic()
-    out = _execute(source, sql)
+    _, staged = _with_uploads(question or "chart", "", None, files, isolated=True) if files else (question, [])
+    try:
+        out = _execute(source, sql, 0, staged)
+    finally:
+        uploads.discard(staged)
+    origin = data_origin(source, staged, out.pop("from_context", False), out.pop("from_source", False))
     plan = charts.plan_chart(out["columns"], out["rows"], question, hint or {})
     out["rows"] = charts.sort_rows(plan, out["columns"], out["rows"])
     interaction_id = audit.record({
-        "source": source_kind, "source_id": source["id"], "source_name": source["name"], "dialect": source["dialect"],
+        "source": source_kind, "source_id": source["id"] or None, "source_name": source["name"], "dialect": source["dialect"],
         "question": question or f"Chart of: {out['sql'][:200]}", "mode": "chart", "sql": out["sql"], "chart_type": plan["type"],
         "chart": _chart_public(plan), "columns": out["columns"], "rows": out["rows"], "row_count": len(out["rows"]),
         "truncated": out["truncated"], "elapsed_ms": int((time.monotonic() - started) * 1000),
         "review": {"checks": judge.accessibility_checks(plan), "llm": None, "status": "none"},
     })
     return {
-        "interaction_id": interaction_id, "data_source": {"id": source["id"], "name": source["name"], "dialect": source["dialect"]},
+        "interaction_id": interaction_id, "data_origin": origin,
+        "data_source": None if origin["kind"] == "context" else {"id": source["id"], "name": source["name"], "dialect": source["dialect"]},
         "sql": out["sql"], "columns": out["columns"], "rows": out["rows"], "row_count": len(out["rows"]), "truncated": out["truncated"],
         "chart": _chart_public(plan), "accessibility": judge.accessibility_checks(plan),
         "elapsed_ms": int((time.monotonic() - started) * 1000),
@@ -440,36 +480,54 @@ def rechart(interaction_id: str, chart_type: str = "auto", hint: dict | None = N
 def ask(
     ref: str, question: str, source_kind: str = "api", conversation_id: str = "", upload_ids: list | None = None, files: list | None = None
 ) -> dict:
-    """Question to SQL to chart to explanation.
+    """Question to SQL to chart to explanation. Data sent with an MCP request, or with no data source, is used once and not kept."""
+    single_use: list[dict] = []
+    try:
+        return _ask(ref, question, source_kind, conversation_id, upload_ids, files, single_use)
+    finally:
+        uploads.discard(single_use)
+
+
+def _ask(ref: str, question: str, source_kind: str, conversation_id: str, upload_ids: list | None, files: list | None, single_use: list) -> dict:
+    """The work of `ask`.
 
     With an LLM set, it plans the query in a short loop and explains the result. Without one,
     it returns the tables that look relevant, so the data can still be explored.
     """
     started = time.monotonic()
-    source = resolve(ref)
+    context = is_context(ref)
+    source = CONTEXT_SOURCE if context else resolve(ref)
     question = str(question or "").strip()
     if not question:
         raise BadRequest("Enter a question.")
-    if conversation_id:
+    if conversation_id and not context:
         chats.check(source["id"], conversation_id)
-    question, staged = _with_uploads(question, conversation_id, upload_ids, files)
-    included = catalog.tables_of(source["id"], included_only=True)
+    once = context or (source_kind == "mcp" and not conversation_id)
+    question, staged = _with_uploads(question, conversation_id, upload_ids, files, isolated=once)
+    if once:
+        single_use.extend(staged)
+    if context and (conversation_id or not staged):
+        raise BadRequest("Name a data source, or pass the data with the request as csv (or paste it into the question).")
+    included = [] if context else catalog.tables_of(source["id"], included_only=True)
     if not included and not staged:
         raise BadRequest("This data source has no tables switched on. Open Manage and refresh the catalog.")
     cfg = model_settings.load()
-    brief = {"id": source["id"], "name": source["name"], "dialect": source["dialect"]}
-    found = catalog.find(source, question, SHOWN_TABLES)
-    base = {"data_source": brief, "question": question, "uploads": [uploads.public(row) for row in staged]}
+    brief = None if context else {"id": source["id"], "name": source["name"], "dialect": source["dialect"]}
+    found = {"tables": [], "joins": []} if context else catalog.find(source, question, SHOWN_TABLES)
+    base = {"data_source": brief, "question": question, "uploads": [uploads.public(row) for row in staged],
+            "data_origin": data_origin(source, staged, bool(staged), not context)}
 
     if not model_settings.llm_enabled(cfg):
         result = {**base, "mode": "explore", "tables": found["tables"][:5], "joins": found["joins"], "elapsed_ms": _elapsed(started),
-                  "narrative": "No LLM is set, so I can only point to the data. Set one on the Models page for me to write the query and draw the chart, or pick a table and use the chart builder."}
-        if staged:
+                  "narrative": ("No LLM is set, so I can only point to the data. Set one on the Models page for me to write the query and draw the chart, or pick a table and use the chart builder."
+                                if not context else "No LLM is set, so I cannot write the query. Write SQL over the provided table and chart it with render_chart.")}
+        if staged and not once:
             result["narrative"] += " Your upload is kept for this chat as " + ", ".join(row["table_name"] for row in staged) + "."
         return _finish(result, source, cfg, source_kind, conversation_id, staged)
 
-    tables = schema_model.annotate([catalog.public_table(row, source) for row in included], source["id"])
-    schema_model.annotate(found["tables"], source["id"])
+    tables = [] if context else schema_model.annotate([catalog.public_table(row, source) for row in included], source["id"])
+    if not context:
+        schema_model.annotate(found["tables"], source["id"])
     shown = uploads.as_tables(staged) + (tables if len(tables) <= SMALL_CATALOG else found["tables"])
     shown_ids = {t["id"] for t in shown}
     others = [t for t in tables if t["id"] not in shown_ids]
@@ -509,8 +567,9 @@ def ask(
     out["rows"] = charts.sort_rows(plan, out["columns"], out["rows"])
     narrative = ""
     steps = list(agent["steps"])
+    origin = data_origin(source, staged, out.get("from_context", bool(staged)), out.get("from_source", not context))
     try:
-        said = planner.interpret(cfg, question, agent["sql"], out, plan, agent["assumptions"])
+        said = planner.interpret(cfg, question, agent["sql"], out, plan, agent["assumptions"], context=origin["kind"] == "context")
         narrative = said["narrative"]
         if said["title"] and not str(hint.get("title") or "").strip():
             plan = charts.plan_chart(out["columns"], out["rows"], question, {**hint, "title": said["title"]})
@@ -529,18 +588,33 @@ def ask(
         "steps": steps, "llm": {"provider": cfg["llm"]["provider"], "model": cfg["llm"]["model"]}, "elapsed_ms": _elapsed(started),
         "plan": plan,
     }
+    result["data_origin"] = origin
+    if origin["kind"] == "context":
+        result["data_source"] = None
     return _finish(result, source, cfg, source_kind, conversation_id, staged)
 
 
-def _with_uploads(question: str, conversation_id: str, upload_ids: list | None, files: list | None) -> tuple[str, list[dict]]:
-    """Stage any table pasted into the question or sent as files, and gather everything the chat may query."""
+def _with_uploads(
+    question: str, conversation_id: str, upload_ids: list | None, files: list | None, isolated: bool = False
+) -> tuple[str, list[dict]]:
+    """Stage any table pasted into the question or sent as files, and gather everything the chat may query.
+
+    `isolated` names the tables from this request alone, so earlier uploads never change what the data is called.
+    """
     ids = list(upload_ids or [])
+    names: list[str] = []
+
+    def stage(content: str, label: str) -> None:
+        row = uploads.stage(content, label, conversation_id, tuple(names) if isolated else None)
+        names.append(row["table"])
+        ids.append(row["id"])
+
     for item in files or []:
         if isinstance(item, dict) and str(item.get("content") or "").strip():
-            ids.append(uploads.stage(str(item["content"]), str(item.get("name") or ""), conversation_id)["id"])
+            stage(str(item["content"]), str(item.get("name") or ""))
     words, pasted = uploads.extract(question)
     if pasted:
-        ids.append(uploads.stage(pasted, "", conversation_id)["id"])
+        stage(pasted, "")
         question = words
     staged = uploads.resolve(conversation_id, ids)
     if conversation_id:
@@ -567,7 +641,7 @@ def _finish(result: dict, source: dict, cfg: dict, source_kind: str, conversatio
         uploads.attach(staged, conversation_id)
     try:
         interaction_id = audit.record({
-            "source": source_kind, "source_id": source["id"], "source_name": source["name"], "dialect": source["dialect"],
+            "source": source_kind, "source_id": source["id"] or None, "source_name": source["name"], "dialect": source["dialect"],
             "conversation_id": conversation_id, "question": result["question"], "mode": result["mode"], "sql": result.get("sql"),
             "narrative": result.get("narrative"), "chart_type": (result.get("chart") or {}).get("type"), "chart": result.get("chart"),
             "columns": result.get("columns"), "rows": result.get("rows"), "row_count": result.get("row_count"),
@@ -590,7 +664,7 @@ def _finish(result: dict, source: dict, cfg: dict, source_kind: str, conversatio
 def _record_failure(source: dict, question: str, source_kind: str, conversation_id: str, error: str, cfg: dict) -> None:
     try:
         audit.record({
-            "source": source_kind, "source_id": source["id"], "source_name": source["name"], "dialect": source["dialect"],
+            "source": source_kind, "source_id": source["id"] or None, "source_name": source["name"], "dialect": source["dialect"],
             "conversation_id": conversation_id, "question": question, "mode": "error", "error": error,
             "llm_provider": cfg["llm"]["provider"], "llm_model": cfg["llm"]["model"],
         })
