@@ -7,6 +7,7 @@ synonyms. No embeddings or vector index: warehouse schemas are small and their
 names carry the meaning.
 """
 
+import logging
 import re
 import uuid
 from datetime import datetime, timezone
@@ -116,6 +117,12 @@ def _refresh(source: dict, progress_id: str) -> dict:
         if key not in seen:
             db.execute("DELETE FROM catalog_tables WHERE id = ?", (row["id"],))
     db.update("data_sources", source["id"], {"refreshed_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat()})
+    try:
+        from backend import schema_model
+
+        schema_model.rebuild(source["id"])
+    except Exception:  # the model is an aid; a refresh that read the warehouse should still succeed
+        logging.getLogger("chartflow").exception("Could not infer the schema model")
     progress.update(progress_id, phase="done", described=len(found))
     if kind != "sample":
         starters.schedule(source["id"])
@@ -227,10 +234,14 @@ def schema_text(tables: list[dict], with_samples: bool = True) -> str:
     lines = []
     for table in tables:
         header = table.get("qualified") or table["table"]
-        lines.append(f"TABLE {header}" + (f" -- {table['description']}" if table.get("description") else ""))
+        tags = ", ".join(tag for tag in (table.get("layer") and f"{table['layer']} layer", table.get("role")) if tag)
+        note = " -- ".join(part for part in (tags, table.get("description")) if part)
+        lines.append(f"TABLE {header}" + (f" -- {note}" if note else ""))
         for column in table["columns"]:
             comment = f" -- {column['comment']}" if column.get("comment") else ""
             lines.append(f"  {column['name']} {column['type']}{comment}")
+        if table.get("links"):
+            lines.append("  links: " + "; ".join(table["links"]))
         if with_samples and table.get("sample"):
             lines.append("  sample rows: " + "; ".join(str(record) for record in table["sample"][:2]))
         lines.append("")

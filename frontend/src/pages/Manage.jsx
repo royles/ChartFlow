@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { api } from "../api"
 import { CardTitle, ChartBody, DataTable, Feedback, ReviewBadges, TypeChips } from "../chart-card"
 import { Field, Icon, Sharing, SharingBadge } from "../components"
+import TableCards, { SchemaInsights } from "./SchemaCards"
 import ConnectionForm, { adoptConfig, normalise } from "./ConnectionForm"
 
 const TABS = [
@@ -62,9 +63,10 @@ export default function Manage({ id, user, admin, onChange }) {
 
 function Tables({ source, tables, setTables, reload }) {
   const [filter, setFilter] = useState("")
-  const [open, setOpen] = useState(null)
   const [error, setError] = useState("")
   const [job, setJob] = useState(null)
+  const [schema, setSchema] = useState(null)
+  const [inferring, setInferring] = useState(false)
   const timer = useRef(null)
   const shown = useMemo(() => {
     const word = filter.trim().toLowerCase()
@@ -72,6 +74,26 @@ function Tables({ source, tables, setTables, reload }) {
   }, [tables, filter])
 
   useEffect(() => () => clearInterval(timer.current), [])
+
+  const loadSchema = () => api.schema(source.id).then(setSchema).catch(() => setSchema(null))
+  useEffect(() => {
+    if (tables.length) loadSchema()
+    else setSchema(null)
+  }, [source.id, tables.length])
+
+  async function changeSchema(call) {
+    try {
+      setSchema(await call())
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function infer() {
+    setInferring(true)
+    await changeSchema(() => api.inferSchema(source.id))
+    setInferring(false)
+  }
 
   async function refresh() {
     const jobId = crypto.randomUUID()
@@ -81,6 +103,7 @@ function Tables({ source, tables, setTables, reload }) {
     try {
       await api.refreshCatalog(source.id, jobId)
       await reload()
+      await loadSchema()
     } catch (err) {
       setError(err.message)
     } finally {
@@ -145,32 +168,16 @@ function Tables({ source, tables, setTables, reload }) {
       {job ? <Tracker job={job} /> : null}
       {error ? <p className="banner">{error}</p> : null}
       {tables.length === 0 && !job ? <p className="muted empty-note">No tables yet. Refresh the catalog to read them from the warehouse.</p> : null}
-      <ul className="table-list">
-        {shown.map((table) => (
-          <li key={table.id} className={open === table.id ? "open" : ""}>
-            <div className="table-row">
-              <input type="checkbox" checked={table.included} onChange={() => toggle(table)} disabled={!editable} aria-label={`Use ${table.schema}.${table.table}`} />
-              <button type="button" className="ghost name" onClick={() => setOpen(open === table.id ? null : table.id)} aria-expanded={open === table.id}>
-                <Icon name={open === table.id ? "chevronLeft" : "chevronRight"} size={14} />
-                <strong>
-                  {table.schema}.{table.table}
-                </strong>
-                <small>{table.columns.length} columns</small>
-              </button>
-              <input
-                className="desc"
-                defaultValue={table.description}
-                aria-label={`Description of ${table.table}`}
-                placeholder={editable ? "What is in this table?" : ""}
-                readOnly={!editable}
-                maxLength={500}
-                onBlur={(event) => describe(table, event.target.value)}
-              />
-            </div>
-            {open === table.id ? <TableDetail source={source} table={table} /> : null}
-          </li>
-        ))}
-      </ul>
+      <SchemaInsights schema={schema} tables={tables} editable={editable} busy={inferring} onInfer={infer} onLink={(link, status) => changeSchema(() => api.setSchemaLink(source.id, link.id, status))} />
+      <TableCards
+        tables={shown}
+        schema={schema}
+        editable={editable}
+        onToggle={toggle}
+        onDescribe={describe}
+        onLayer={(table, layer) => changeSchema(() => api.setTableLayer(source.id, table.id, layer))}
+        renderDetail={(table) => <TableDetail source={source} table={table} />}
+      />
     </section>
   )
 }

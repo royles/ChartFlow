@@ -277,6 +277,29 @@ def list_schemas(ref: str) -> dict:
     return _call(lambda: {"schemas": warehouse.list_schemas(service.resolve(ref))})
 
 
+@app.get("/api/data-sources/{ref}/schema")
+def schema_model_view(ref: str) -> dict:
+    """The inferred schema: links between tables, and each table's layer (bronze, silver, gold) and role (fact, dimension)."""
+    return _call(lambda: service.schema_view(ref))
+
+
+@app.post("/api/data-sources/{ref}/schema/infer")
+def infer_schema(ref: str) -> dict:
+    return _call(lambda: service.infer_schema(ref))
+
+
+@app.patch("/api/data-sources/{ref}/schema/links")
+def set_schema_link(ref: str, payload: dict) -> dict:
+    """Confirm or reject an inferred link: `id` and `status` (inferred, confirmed or rejected)."""
+    return _call(lambda: service.set_schema_link(ref, str(payload.get("id") or ""), str(payload.get("status") or "")))
+
+
+@app.patch("/api/data-sources/{ref}/schema/tables/{table_id}")
+def set_table_layer(ref: str, table_id: str, payload: dict) -> dict:
+    """Set a table's layer by hand: auto, bronze, silver, gold or none."""
+    return _call(lambda: service.set_table_layer(ref, table_id, str(payload.get("layer") or "")))
+
+
 @app.get("/api/data-sources/{ref}/tables")
 def list_tables(ref: str) -> dict:
     return _call(lambda: {"tables": service.list_tables(ref)})

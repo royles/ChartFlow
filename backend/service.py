@@ -12,7 +12,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, model_settings, planner, security, sql_guard, starters, stopping, uploads, warehouse
+from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, model_settings, planner, schema_model, security, sql_guard, starters, stopping, uploads, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import max_rows, query_timeout
 
@@ -236,6 +236,28 @@ def list_tables(ref: str) -> list[dict]:
     return [catalog.public_table(row, source) for row in catalog.tables_of(source["id"])]
 
 
+def schema_view(ref: str) -> dict:
+    """The inferred schema model: links between tables, and bronze, silver and gold layers, kept with the data source."""
+    source = resolve(ref)
+    return schema_model.view(source["id"])
+
+
+def infer_schema(ref: str) -> dict:
+    source = _editable(ref)
+    schema_model.rebuild(source["id"])
+    return schema_model.view(source["id"])
+
+
+def set_schema_link(ref: str, link_id: str, status: str) -> dict:
+    source = _editable(ref)
+    return schema_model.set_link(source["id"], link_id, status)
+
+
+def set_table_layer(ref: str, table_id: str, layer: str) -> dict:
+    source = _editable(ref)
+    return schema_model.set_layer(source["id"], table_id, layer)
+
+
 def update_table(ref: str, table_id: str, payload: dict) -> dict:
     source = _editable(ref)
     row = catalog.get_table(source["id"], table_id)
@@ -305,12 +327,16 @@ def column_values(ref: str, table_id: str, column: str, limit: int = 20) -> dict
 def describe_data_source(ref: str) -> dict:
     """Everything an agent needs to write SQL for a source: dialect rules, tables, columns, join keys."""
     source = resolve(ref)
-    tables = [catalog.public_table(row, source) for row in catalog.tables_of(source["id"], included_only=True)]
+    tables = schema_model.annotate([catalog.public_table(row, source) for row in catalog.tables_of(source["id"], included_only=True)], source["id"])
+    names = {f"{t['schema']}.{t['table']}" if t["schema"] else t["table"] for t in tables}
     return {
         "data_source": {"id": source["id"], "name": source["name"], "description": source["description"], "dialect": source["dialect"]},
         "dialect_rules": dialects.rules_text(source["dialect"]),
         "tables": tables,
         "joins": catalog._joins(tables),
+        "relationships": schema_model.public_links(source["id"], names),
+        "schema_note": "Layers (bronze, silver, gold), roles (fact, dimension) and relationships are inferred from names and types. "
+                       "Relationships marked confirmed:false are likely, not certain; check the columns before joining.",
         "limits": {"max_rows": max_rows(), "query_timeout_seconds": query_timeout()},
     }
 
@@ -438,7 +464,8 @@ def ask(
             result["narrative"] += " Your upload is kept for this chat as " + ", ".join(row["table_name"] for row in staged) + "."
         return _finish(result, source, cfg, source_kind, conversation_id, staged)
 
-    tables = [catalog.public_table(row, source) for row in included]
+    tables = schema_model.annotate([catalog.public_table(row, source) for row in included], source["id"])
+    schema_model.annotate(found["tables"], source["id"])
     shown = uploads.as_tables(staged) + (tables if len(tables) <= SMALL_CATALOG else found["tables"])
     shown_ids = {t["id"] for t in shown}
     others = [t for t in tables if t["id"] not in shown_ids]
