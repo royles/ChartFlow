@@ -125,8 +125,10 @@ def schemas_of(kind: str, config: dict) -> list[str]:
     return chosen or ([default_schema(kind, config)] if default_schema(kind, config) else [])
 
 
-def check_config(kind: str, config: dict) -> dict:
-    """Normalise and validate a connection form. Raises BadRequest for anything unusable."""
+def check_config(kind: str, config: dict, browsing: bool = False) -> dict:
+    """Normalise and validate a connection form. Raises BadRequest for anything unusable.
+
+    `browsing` allows a Trino form with no catalog yet, so the catalogs can be listed."""
     if kind not in KINDS:
         raise BadRequest(f"kind must be one of: {', '.join(KINDS)}.")
     if kind == "sample":
@@ -157,7 +159,7 @@ def check_config(kind: str, config: dict) -> dict:
         if out["auth"] not in ("basic", "jwt", "none"):
             raise BadRequest("Trino authentication must be basic, jwt or none.")
         out["use_ssl"] = bool(config.get("use_ssl", True))
-        if not out["catalog"]:
+        if not out["catalog"] and not browsing:
             raise BadRequest("Enter the Trino catalog.")
         if not out["username"] and out["auth"] != "jwt":
             raise BadRequest("Enter the user name.")
@@ -448,6 +450,43 @@ def test(kind: str, config: dict, secrets: dict, app_credentials: bool = True) -
                        "and the workload password, re-enter the password on this data source (a saved one is used before CDW_PASSWORD), "
                        "and if it was just changed, synchronise users for the environment in the Management Console and wait a few minutes.")
         return {"ok": False, "latency_ms": int((time.monotonic() - started) * 1000), "detail": _redact(detail, secrets)}
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+_HIDDEN_SCHEMAS = {"information_schema", "sys", "pg_catalog", "_impala_builtins"}
+_HIDDEN_CATALOGS = {"system", "jmx"}
+
+
+def choices(kind: str, config: dict, secrets: dict, app_credentials: bool = True, what: str = "schemas") -> dict:
+    """The catalogs (Trino) or the schemas / databases a connection form could use, read from the warehouse.
+
+    A failure is a normal result, so the form can fall back to typing the name.
+    """
+    engine = None
+    try:
+        user = do_as_user_for({"kind": kind, "config": config})
+        engine = build_engine(kind, config, secrets, do_as_user=user, app_credentials=app_credentials)
+        if what == "catalogs":
+            if kind != "trino":
+                return {"ok": True, "names": []}
+            sql, hidden = "SHOW CATALOGS", _HIDDEN_CATALOGS
+        elif kind == "trino":
+            if not config.get("catalog"):
+                return {"ok": False, "names": [], "detail": "Choose a catalog first."}
+            sql, hidden = f"SHOW SCHEMAS FROM {dialects.quote(config['catalog'], 'trino')}", _HIDDEN_SCHEMAS
+        elif kind == "impala":
+            sql, hidden = "SHOW DATABASES", _HIDDEN_SCHEMAS
+        else:
+            sql, hidden = "SELECT schema_name FROM information_schema.schemata", _HIDDEN_SCHEMAS
+        future = _pool.submit(lambda: [str(row[0]) for row in _rows(engine, sql)])
+        names = future.result(timeout=30)
+        return {"ok": True, "names": sorted({name for name in names if name.lower() not in hidden}, key=str.lower)}
+    except FutureTimeout:
+        return {"ok": False, "names": [], "detail": "No answer within 30 seconds."}
+    except Exception as exc:
+        return {"ok": False, "names": [], "detail": _redact(_clean_error(exc), secrets)}
     finally:
         if engine is not None:
             engine.dispose()

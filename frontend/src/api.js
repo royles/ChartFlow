@@ -39,6 +39,7 @@ export const api = {
   updateSource: (id, payload) => request(ds(id), json("PATCH", payload)),
   deleteSource: (id) => request(ds(id), { method: "DELETE" }),
   testConnection: (payload) => request("/api/data-sources/test", json("POST", payload)),
+  connectionChoices: (payload) => request("/api/data-sources/choices", json("POST", payload)),
   refreshCatalog: (id, jobId) => request(`${ds(id)}/refresh`, { method: "POST", headers: { "X-Upload-Id": jobId } }),
   progress: (jobId) => request(`/api/progress/${jobId}`),
   starterQuestions: (id) => request(`${ds(id)}/starter-questions`),

@@ -228,6 +228,12 @@ def test_connection(payload: dict) -> dict:
     return _call(lambda: service.test_connection(payload))
 
 
+@app.post("/api/data-sources/choices")
+def connection_choices(payload: dict) -> dict:
+    """Read the catalogs or schemas a connection form could use. `what` is catalogs or schemas."""
+    return _call(lambda: service.connection_choices(payload))
+
+
 @app.get("/api/data-sources/{ref}")
 def get_data_source(ref: str) -> dict:
     return _call(lambda: service.get_data_source(ref))

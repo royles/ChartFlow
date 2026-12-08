@@ -1,10 +1,11 @@
-export function Field({ label, hint, children }) {
+export function Field({ label, hint, children, group = false }) {
+  const Tag = group ? "div" : "label"
   return (
-    <label className="field">
+    <Tag className="field" role={group ? "group" : undefined} aria-label={group ? label : undefined}>
       <span>{label}</span>
       {children}
       {hint ? <small>{hint}</small> : null}
-    </label>
+    </Tag>
   )
 }
 

@@ -849,3 +849,7 @@ table.grid td.row-actions button + button { margin-left: 0.35rem; }
 @media (hover: none) { .tile-remove { opacity: 1; pointer-events: auto; } }
 @media (prefers-reduced-motion: reduce) { .tile-remove { transition: none; } }
 .undo-bar { display: flex; align-items: center; gap: 0.4rem; margin: 0; padding: 0.3rem 0.7rem; border-radius: var(--radius); background: var(--sunken); border: 1px solid var(--border); font-size: 0.85rem; }
+
+.pick-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.pick-row > input, .pick-row > select { flex: 1 1 12rem; min-width: 0; }
+.pick-many { flex: 1 1 14rem; max-height: 10rem; overflow-y: auto; margin: 0; padding: 0.4rem 0.6rem; border: 1px solid var(--border-strong); border-radius: var(--radius); display: grid; gap: 0.15rem; }

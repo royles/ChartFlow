@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { api } from "../api"
 import { Field } from "../components"
 
@@ -35,6 +35,105 @@ export function adoptConfig(kind, config) {
   return { ...emptyConfig(kind), ...config, schemas: (config?.schemas || []).join(", ") }
 }
 
+// Names the warehouse can list (catalogs, schemas, databases). The list is read with the form's own connection
+// details, on first focus or on request, and becomes a drop-down; until then, or if it can't be read, the name is typed.
+function useChoices({ what, kind, config, secrets, sourceId, useConnection, ready, why }) {
+  const [state, setState] = useState({ status: "idle", names: [], detail: "" })
+  const stamp = JSON.stringify([what, kind, config.host, config.port, config.http_path, config.auth, config.username, config.data_connection, useConnection, config.use_ssl, config.verify_ssl, what === "schemas" ? config.catalog : "", config.do_as])
+  const last = useRef(stamp)
+  const current = useRef(0)
+
+  useEffect(() => {
+    if (last.current !== stamp) {
+      last.current = stamp
+      current.current += 1
+      setState({ status: "idle", names: [], detail: "" })
+    }
+  }, [stamp])
+
+  async function load() {
+    if (!ready) return setState({ status: "idle", names: [], detail: why })
+    const ticket = ++current.current
+    setState((before) => ({ ...before, status: "loading", detail: "" }))
+    try {
+      const reply = await api.connectionChoices({ id: sourceId, kind, what, config: normalise(config, useConnection), secrets })
+      if (ticket !== current.current) return
+      setState({ status: reply.ok ? "loaded" : "failed", names: reply.names || [], detail: reply.ok ? "" : reply.detail })
+    } catch (err) {
+      if (ticket === current.current) setState({ status: "failed", names: [], detail: err.message })
+    }
+  }
+  return { ...state, load }
+}
+
+function LoadButton({ choices, label }) {
+  return (
+    <button type="button" className="ghost small" disabled={choices.status === "loading"} onClick={choices.load}>
+      {choices.status === "loading" ? "Reading…" : choices.status === "loaded" ? "Reload" : label}
+    </button>
+  )
+}
+
+function Status({ choices, noun }) {
+  if (choices.status === "loaded") return <span className="muted tiny" role="status">{choices.names.length} {noun} found.</span>
+  if (choices.status === "loading") return <span className="muted tiny" role="status">Asking the warehouse…</span>
+  if (choices.detail) return <span className="muted tiny" role="status">Could not list {noun}: {choices.detail} You can type the name instead.</span>
+  return null
+}
+
+// One name: a drop-down once the warehouse has listed them, a text box before that.
+function PickOne({ value, onPick, choices, placeholder, noun, optional, label }) {
+  const id = useId()
+  const names = choices.names.includes(value) || !value ? choices.names : [value, ...choices.names]
+  return (
+    <>
+      <span className="pick-row">
+        {choices.status === "loaded" ? (
+          <select id={id} aria-label={label} value={value} onChange={(event) => onPick(event.target.value)}>
+            {optional || !value ? <option value="">{optional ? "(none)" : `Choose a ${noun}`}</option> : null}
+            {names.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input id={id} aria-label={label} value={value} placeholder={placeholder} onFocus={() => choices.status === "idle" && choices.load()} onChange={(event) => onPick(event.target.value)} />
+        )}
+        <LoadButton choices={choices} label={`List ${noun}s`} />
+      </span>
+      <Status choices={choices} noun={`${noun}s`} />
+    </>
+  )
+}
+
+// Several names: a list of check boxes once listed, a comma-separated box before that.
+function PickMany({ value, onPick, choices, noun }) {
+  const chosen = value.split(",").map((item) => item.trim()).filter(Boolean)
+  const names = [...choices.names, ...chosen.filter((name) => !choices.names.includes(name))]
+  const toggle = (name) => onPick((chosen.includes(name) ? chosen.filter((item) => item !== name) : [...chosen, name]).join(", "))
+  return (
+    <>
+      <span className="pick-row">
+        {choices.status === "loaded" ? (
+          <fieldset className="pick-many">
+            <legend className="sr-only">{noun}s to read</legend>
+            {names.map((name) => (
+              <label key={name} className="inline-check">
+                <input type="checkbox" checked={chosen.includes(name)} onChange={() => toggle(name)} /> {name}
+              </label>
+            ))}
+          </fieldset>
+        ) : (
+          <input value={value} placeholder="sales, marketing" onFocus={() => choices.status === "idle" && choices.load()} onChange={(event) => onPick(event.target.value)} />
+        )}
+        <LoadButton choices={choices} label={`List ${noun}s`} />
+      </span>
+      <Status choices={choices} noun={`${noun}s`} />
+    </>
+  )
+}
+
 function Result({ result }) {
   return (
     <p className={`result ${result.ok ? "ok" : "fail"}`} role="status">
@@ -57,6 +156,15 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
   const auth = config.auth
   const password = auth === "ldap" || auth === "basic"
   const direct = !(kind === "impala" && useConnection)
+  const reachable = kind === "impala" && useConnection ? Boolean(config.data_connection) : Boolean(config.host)
+  const base = { kind, config, secrets, sourceId, useConnection }
+  const noun = kind === "impala" ? "database" : "schema"
+  const catalogs = useChoices({ ...base, what: "catalogs", ready: reachable, why: "Enter the host first." })
+  const schemas = useChoices({ ...base, what: "schemas", ready: reachable && (kind !== "trino" || Boolean(config.catalog)), why: kind === "trino" && !config.catalog ? "Choose a catalog first." : "Enter the host first." })
+  const pick = (name) => (value) => {
+    setConfig((current) => ({ ...current, [name]: value }))
+    setTest(null)
+  }
 
   async function runTest() {
     setTesting(true)
@@ -109,17 +217,17 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
               <Field label="HTTP path" hint="cliservice for a Cloudera virtual warehouse.">
                 <input value={config.http_path} onChange={set("http_path")} placeholder="cliservice" />
               </Field>
-              <Field label="Database" hint="Default database.">
-                <input value={config.database} onChange={set("database")} placeholder="default" />
+              <Field label="Database" hint="Default database. Focus the box to list the databases.">
+                <PickOne label="Database" value={config.database} onPick={pick("database")} choices={schemas} placeholder="default" noun="database" optional />
               </Field>
             </div>
           ) : (
             <div className="split">
-              <Field label="Catalog">
-                <input value={config.catalog} onChange={set("catalog")} placeholder="hive" />
+              <Field label="Catalog" hint="Focus the box to list the catalogs.">
+                <PickOne label="Catalog" value={config.catalog} onPick={pick("catalog")} choices={catalogs} placeholder="hive" noun="catalog" />
               </Field>
               <Field label="Schema" hint="Optional default schema.">
-                <input value={config.schema} onChange={set("schema")} placeholder="default" />
+                <PickOne label="Schema" value={config.schema} onPick={pick("schema")} choices={schemas} placeholder="default" noun="schema" optional />
               </Field>
             </div>
           )}
@@ -178,11 +286,11 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
         </>
       ) : (
         <Field label="Database" hint="Default database.">
-          <input value={config.database} onChange={set("database")} placeholder="default" />
+          <PickOne label="Database" value={config.database} onPick={pick("database")} choices={schemas} placeholder="default" noun="database" optional />
         </Field>
       )}
-      <Field label="Schemas to read (optional)" hint={`Comma-separated ${kind === "impala" ? "databases" : "schemas"} whose tables become available. Blank reads the default one.`}>
-        <input value={config.schemas} onChange={set("schemas")} placeholder="sales, marketing" />
+      <Field group label="Schemas to read (optional)" hint={`Whose tables become available: tick them once listed, or type names separated by commas. Blank reads the default ${kind === "impala" ? "database" : "schema"}.`}>
+        <PickMany value={config.schemas} onPick={pick("schemas")} choices={schemas} noun={noun} />
       </Field>
       <label className="inline-check">
         <input type="checkbox" checked={Boolean(config.do_as)} onChange={set("do_as")} /> Run queries as the signed-in user (do-as)

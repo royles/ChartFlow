@@ -17,6 +17,7 @@ question ──► find tables ──► LLM plans SQL (Trino / Impala) ──�
 ## What it does
 
 - **Data sources.** Cloudera Data Warehouse (Impala), Trino, or the bundled sample retail DuckDB. Add several. Connections use SQLAlchemy (`impyla`, `trino`, `duckdb-engine`). On Cloudera AI an Impala source can use a project data connection.
+- **Pick, don't type.** On a data source's connection form, the Trino catalog, the schema and database boxes, and the schemas to read, can be filled from the warehouse: focusing a box asks it (`SHOW CATALOGS`, `SHOW SCHEMAS FROM <catalog>`, `SHOW DATABASES`) with the details already entered, and the box becomes a drop-down (tick boxes for the schemas to read). The list is read again if the host or sign-in changes, and if the warehouse refuses, the name is typed as before.
 - **Explore.** Switch tables on or off, describe them, preview rows, and see the common values and range of any column.
 - **Chart builder (no LLM).** Pick a table, a measure and a grouping; the measure list only offers columns of a fitting type (Sum and Average need numbers; Smallest and Largest also take dates; a date grain needs a date column); the SQL is written in the source's dialect and can be edited.
 - **Ask.** With an LLM set, a short agent loop reads the schema, tries exploratory queries, writes the final SQL, and explains the chart. A failed query is fed back so the model can fix it. Without an LLM it points to the likely tables.

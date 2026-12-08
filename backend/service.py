@@ -175,10 +175,10 @@ def delete_data_source(ref: str) -> None:
     warehouse.forget(current["id"])
 
 
-def test_connection(payload: dict) -> dict:
-    """Try a connection form before saving. A saved source's secrets are used when the form leaves them blank."""
+def _form(payload: dict, browsing: bool = False) -> tuple[str, dict, dict, bool]:
+    """A connection form's kind, checked config, secrets and whether the app's own credentials may be used."""
     kind = str(payload.get("kind") or "")
-    config = warehouse.check_config(kind, payload.get("config") or {})
+    config = warehouse.check_config(kind, payload.get("config") or {}, browsing)
     secrets = {}
     owner = security.new_owner()
     ref = str(payload.get("id") or "")
@@ -190,7 +190,18 @@ def test_connection(payload: dict) -> dict:
     for key in ("password", "token"):
         if str(payload.get("secrets", {}).get(key) or "").strip():
             secrets[key] = str(payload["secrets"][key]).strip()
-    return warehouse.test(kind, config, secrets, _app_credentials(owner))
+    return kind, config, secrets, _app_credentials(owner)
+
+
+def test_connection(payload: dict) -> dict:
+    """Try a connection form before saving. A saved source's secrets are used when the form leaves them blank."""
+    return warehouse.test(*_form(payload))
+
+
+def connection_choices(payload: dict) -> dict:
+    """The catalogs or schemas a connection form could pick, read with the form's own details."""
+    what = "catalogs" if payload.get("what") == "catalogs" else "schemas"
+    return warehouse.choices(*_form(payload, browsing=what == "catalogs"), what=what)
 
 
 def ensure_sample() -> None:
