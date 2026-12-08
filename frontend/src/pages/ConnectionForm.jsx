@@ -29,6 +29,7 @@ export const emptyConfig = (kind) => ({
   verify_ssl: true,
   data_connection: "",
   do_as: false,
+  do_as_name: "exact",
 })
 
 export function adoptConfig(kind, config) {
@@ -325,6 +326,15 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
       <label className="inline-check">
         <input type="checkbox" checked={Boolean(config.do_as)} onChange={set("do_as")} /> Run queries as the signed-in user (do-as)
       </label>
+      {config.do_as ? (
+        <Field label="User name sent to the warehouse" hint="The warehouse must know this name. Use a short form if it knows people without their email domain.">
+          <select value={config.do_as_name || "exact"} onChange={set("do_as_name")}>
+            <option value="exact">As signed in</option>
+            <option value="short">Without the @domain</option>
+            <option value="short_lower">Without the @domain, lower case</option>
+          </select>
+        </Field>
+      ) : null}
       <p className="muted small-note">
         {kind === "impala"
           ? "The account above signs in, and each query runs as the person or agent's user through Impala delegation (impala.doas.user). The account must be allowed to delegate."
@@ -347,7 +357,7 @@ export default function ConnectionForm({ kind, config, setConfig, secrets, setSe
   )
 }
 
-const ADVICE_MARK = { warn: "Check", tip: "Tip", info: "Note", llm: "LLM" }
+const ADVICE_MARK = { warn: "Check", tip: "Tip", info: "Note" }
 
 // Recommendations for the sign-in settings, refreshed as the form is edited: fixed rules a moment after each change, and
 // the LLM once typing has paused. Only the non-secret settings are sent, with whether a password or token is entered.
@@ -392,13 +402,13 @@ function AuthAdvice({ kind, config, secretsSet, test }) {
         <ul aria-live="polite">
           {items.map((item) => (
             <li key={item.text} className={item.level}>
-              <b>{ADVICE_MARK[item.level]}</b> {item.text}
+              {ADVICE_MARK[item.level] ? <b>{ADVICE_MARK[item.level]}</b> : null} {item.text}
             </li>
           ))}
         </ul>
       ) : null}
       {advice.llm_error ? <p className="muted tiny">{advice.llm_error}</p> : null}
-      <p className="muted tiny">Suggestions, not checks against your server. Passwords and tokens are never sent to the LLM; only the settings above are.</p>
+      <p className="muted tiny">Suggestions, not checks against your server. Passwords and tokens are never sent to the LLM, only the non-secret settings above.</p>
     </section>
   )
 }

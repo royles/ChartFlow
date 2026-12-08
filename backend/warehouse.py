@@ -193,6 +193,9 @@ def check_config(kind: str, config: dict, browsing: bool = False) -> dict:
             raise BadRequest("Enter the user name.")
     out["verify_ssl"] = bool(config.get("verify_ssl", True))
     out["do_as"] = bool(config.get("do_as", False))
+    out["do_as_name"] = str(config.get("do_as_name") or "exact")
+    if out["do_as_name"] not in DO_AS_NAMES:
+        raise BadRequest(f"The do-as user name form must be one of: {', '.join(DO_AS_NAMES)}.")
     schemas = config.get("schemas")
     if isinstance(schemas, str):
         schemas = [part.strip() for part in schemas.split(",")]
@@ -226,6 +229,16 @@ class DoAsConnection:
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
+
+
+DO_AS_NAMES = ("exact", "short", "short_lower")
+
+
+def do_as_name(user: str, form: str = "exact") -> str:
+    """The signed-in user's name as the warehouse knows it: as is, without any @domain, or also in lower case."""
+    if form in ("short", "short_lower"):
+        user = user.split("@", 1)[0]
+    return user.lower() if form == "short_lower" else user
 
 
 def check_do_as_user(user: str) -> str:
@@ -353,7 +366,7 @@ def do_as_user_for(source: dict) -> str:
     config = source.get("config") or {}
     if source.get("kind") == "sample" or not config.get("do_as"):
         return ""
-    return check_do_as_user(security.current_user())
+    return check_do_as_user(do_as_name(security.current_user(), config.get("do_as_name", "exact")))
 
 
 def engine_for(source: dict) -> Engine:
@@ -443,6 +456,7 @@ def test(kind: str, config: dict, secrets: dict, app_credentials: bool = True) -
     """
     started = time.monotonic()
     engine = None
+    user = ""
     try:
         user = do_as_user_for({"kind": kind, "config": config})
         engine = build_engine(kind, config, secrets, do_as_user=user, app_credentials=app_credentials)
@@ -464,10 +478,25 @@ def test(kind: str, config: dict, secrets: dict, app_credentials: bool = True) -
             detail += (" The endpoint is reachable, so the sign-in is what was refused. Use the CDP workload user name (not the email address) "
                        "and the workload password, re-enter the password on this data source (a saved one is used before CDW_PASSWORD), "
                        "and if it was just changed, synchronise users for the environment in the Management Console and wait a few minutes.")
+        detail += do_as_hint(detail, user)
         return {"ok": False, "latency_ms": int((time.monotonic() - started) * 1000), "detail": _redact(detail, secrets)}
     finally:
         if engine is not None:
             engine.dispose()
+
+
+def do_as_hint(detail: str, user: str) -> str:
+    """With do-as on, say whose name was sent and what a permission error means, since the user name is easy to get wrong."""
+    if not user:
+        return ""
+    lowered = detail.lower()
+    out = f" Queries were sent as {user!r}."
+    if "cannot impersonate" in lowered or "impersonat" in lowered:
+        out += " The account that signs in is not allowed to act for that user: add an impersonation rule for it on the server."
+    elif "permission_denied" in lowered or "access denied" in lowered or "not authorized" in lowered:
+        out += (" The account signed in, but the server's access control refused that user name. It must be a user the server knows, "
+                "spelled as it knows it (often the short, lower-case name): try the user name form below, or ask for that user to be allowed to run queries.")
+    return out
 
 
 _HIDDEN_SCHEMAS = {"information_schema", "sys", "pg_catalog", "_impala_builtins"}

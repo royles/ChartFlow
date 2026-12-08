@@ -63,7 +63,10 @@ class LlmTests(unittest.TestCase):
         self.assertNotIn("tok-123", prompt)
         self.assertNotIn("ana", prompt.split("Settings entered")[1].split("Password entered")[0])  # the user name is not shown either
         self.assertIn("HTTP code 404", prompt)
-        self.assertIn("Password entered: yes", prompt)
+        self.assertNotIn("CDW_PASSWORD", prompt)  # nothing about a password being missing reaches the model
+        self.assertNotIn("assword entered", prompt)
+        self.assertNotIn("oken entered", prompt)
+        self.assertNotIn("password, or set", prompt)
         llm = [item["text"] for item in out["llm"]]
         self.assertEqual(llm, ["Try the machine user instead. See for more.", "Check the host."])
         self.assertNotIn("http", " ".join(llm))

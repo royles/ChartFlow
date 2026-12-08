@@ -336,6 +336,20 @@ class DoAsTests(unittest.TestCase):
         self.assertEqual(self.run_as("chris-royles", lambda: warehouse.do_as_user_for({"kind": "trino", "config": {}})), "")
         self.assertEqual(self.run_as("chris-royles", lambda: warehouse.do_as_user_for({"kind": "sample", "config": {"do_as": True}})), "")
 
+    def test_the_user_name_can_be_sent_in_a_short_form(self):
+        for form, expected in (("exact", "Chris.Royles@Example.com"), ("short", "Chris.Royles"), ("short_lower", "chris.royles")):
+            source = {"kind": "trino", "config": {"do_as": True, "do_as_name": form}}
+            self.assertEqual(self.run_as("Chris.Royles@Example.com", lambda: warehouse.do_as_user_for(source)), expected)
+        with self.assertRaises(BadRequest):
+            warehouse.check_config("trino", {"host": "t.example.com", "catalog": "hive", "username": "svc", "do_as_name": "other"})
+
+    def test_a_permission_error_says_who_it_ran_as(self):
+        hint = warehouse.do_as_hint('TrinoUserError(name=PERMISSION_DENIED, message="Access Denied: Cannot execute query")', "chris")
+        self.assertIn("'chris'", hint)
+        self.assertIn("access control refused that user name", hint)
+        self.assertIn("impersonation rule", warehouse.do_as_hint("Access Denied: User svc cannot impersonate user chris", "chris"))
+        self.assertEqual(warehouse.do_as_hint("Access Denied", ""), "")
+
     def test_config_keeps_the_do_as_switch(self):
         config = warehouse.check_config("trino", {"host": "trino.example.com", "catalog": "hive", "username": "svc", "do_as": True})
         self.assertTrue(config["do_as"])
