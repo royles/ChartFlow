@@ -267,11 +267,14 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def stage(content: str, label: str = "", conversation_id: str = "") -> dict:
-    """Parse and keep an upload for the signed-in user. Returns its public description."""
+def stage(content: str, label: str = "", conversation_id: str = "", taken: tuple | None = None) -> dict:
+    """Parse and keep an upload for the signed-in user. Returns its public description.
+
+    `taken` replaces the table names to avoid, for a request that must not be affected by earlier uploads.
+    """
     purge()
     with _lock:
-        taken = tuple(item["table_name"] for item in _mine(conversation_id))
+        taken = tuple(item["table_name"] for item in _mine(conversation_id)) if taken is None else taken
         parsed = parse(content, label, taken)
         upload_id = str(uuid.uuid4())
         stamp = _now()
@@ -319,6 +322,12 @@ def for_chat(conversation_id: str) -> list[dict]:
 def remove(upload_id: str) -> None:
     if not db.execute("DELETE FROM uploads WHERE id = ? AND username = ?", (upload_id, _owner())):
         raise NotFound("That upload no longer exists.")
+
+
+def discard(rows: list[dict]) -> None:
+    """Delete uploads that served one request and are not needed again."""
+    for row in rows:
+        db.execute("DELETE FROM uploads WHERE id = ? AND username = ?", (row["id"], _owner()))
 
 
 def remove_chat(conversation_id: str) -> None:

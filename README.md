@@ -62,6 +62,8 @@ Endpoint: `/mcp` (Streamable HTTP) on the application URL. An external LLM does 
 | `remove_from_dashboard` | Take a chart off a dashboard |
 | `show_dashboard` | Show a dashboard in its layout (interactive, or PNGs in reading order), optionally refreshing the data first |
 
+**Data passed in the request.** `render_chart` and `ask_for_chart` take an optional `csv`. With no `data_source`, the data is used once and not kept, the LLM is told nothing about any data source, and the reply says so: `data_origin.kind` is `context` and the chart's notes read "Data provided in the request (passed in the context or the prompt), not read from any data source." With both, `data_origin.kind` says whether the answer used the data source, the request data or both. A chart from request data cannot be refreshed on a dashboard.
+
 **Interactive charts first, PNG as the fallback.** `render_chart` and `ask_for_chart` are [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) tools bound to `ui://chartflow/chart.html`. A host that says it supports MCP Apps (the `io.modelcontextprotocol/ui` extension) shows the chart interactively, with tooltips, from the full Vega-Lite spec in the result's `structuredContent`; it gets no PNG, and the text for the model leaves the spec out. Other hosts get a PNG to show inline and the spec in the text. The chart page carries Vega inline and its Content-Security-Policy blocks every network request, so a chart never loads from or sends data to another site.
 
 Try every tool from the **Agents (MCP)** page first. It runs the same functions an MCP client would call, as you. Every MCP request carries a user (see [Security](#security)). Clients that support MCP sign-in only need the URL and open a sign-in page the first time:
