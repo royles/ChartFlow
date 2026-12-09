@@ -15,7 +15,7 @@ import json
 import re
 from collections.abc import Callable
 
-from backend import catalog, dialects, live, models, stopping
+from backend import catalog, dialects, live, models, numfmt, stopping
 from backend.errors import BadRequest
 
 PREVIEW_ROWS = 10
@@ -64,7 +64,7 @@ First rows:
 The app drew: {chart}.
 {assumptions}{origin}
 Reply with ONE JSON object and nothing else:
-{{"narrative": "Two to four sentences. Start with the direct answer, quoting the key numbers. Then one notable pattern or caveat. Use only numbers and values that appear in the result; never add facts from elsewhere. Say so if the result is empty or truncated.", "title": "A clear chart title of at most 70 characters"}}"""
+{{"narrative": "Two to four sentences. Start with the direct answer, quoting the key numbers. Then one notable pattern or caveat. Use only numbers and values that appear in the result; never add facts from elsewhere. Write numbers the way a person would: thousands separators, at most two decimals (194,091.65, never 194091.65000000029), and a unit or currency only when the column name or question gives one (a name ending in _k or saying thousands means the figure is in thousands: write 194.1k or 194,091.65k, not a bigger number). Say so if the result is empty or truncated.", "title": "A clear chart title of at most 70 characters"}}"""
 
 
 def parse_json(text: str) -> dict:
@@ -100,12 +100,14 @@ def parse_json(text: str) -> dict:
     raise BadRequest("The model did not reply with a JSON object.")
 
 
-def _rows_text(columns: list[dict], rows: list[list], limit: int) -> str:
+def _rows_text(columns: list[dict], rows: list[list], limit: int, readable: bool = False) -> str:
+    """The first rows as text. `readable` rounds floating-point values (194091.65000000029 becomes 194,091.65)."""
     if not rows:
         return "(no rows)"
+    show = numfmt.cell if readable else (lambda value: "" if value is None else str(value))
     lines = [" | ".join(column["name"] for column in columns)]
     for row in rows[:limit]:
-        lines.append(" | ".join("" if value is None else str(value)[:40] for value in row))
+        lines.append(" | ".join(show(value)[:40] for value in row))
     return "\n".join(lines)
 
 
@@ -196,7 +198,7 @@ def run(
                 last_error = str(exc)
                 continue
             chart = action.get("chart") if isinstance(action.get("chart"), dict) else {}
-            assumptions = [str(item) for item in _as_list(action.get("assumptions")) if str(item).strip()][:5]
+            assumptions = [numfmt.tidy(str(item)) for item in _as_list(action.get("assumptions")) if str(item).strip()][:5]
             _add(steps, {"type": "final", "sql": sql, "rows": len(result["rows"]), "assumptions": assumptions})
             return {"sql": sql, "chart": chart, "assumptions": assumptions, "steps": steps, "result": result}
 
@@ -226,15 +228,15 @@ def interpret(cfg: dict, question: str, sql: str, result: dict, chart: dict, ass
             count=len(result["rows"]),
             truncated=" (truncated at the row limit)" if result.get("truncated") else "",
             columns=", ".join(f"{c['name']} ({c['dtype']})" for c in result["columns"]),
-            rows=_rows_text(result["columns"], result["rows"], 30),
+            rows=_rows_text(result["columns"], result["rows"], 30, readable=True),
             chart=f"a {chart['type'].replace('_', ' ')} chart ({chart['reason']})",
             assumptions=("Assumptions made: " + "; ".join(assumptions) + "\n") if assumptions else "",
             origin=("The data was given in the request, not read from a data source: call it the data provided, and never mention a data source or a warehouse.\n" if context else ""),
         ),
     )
     data = parse_json(reply)
-    narrative = str(data.get("narrative") or "").strip()
-    title = str(data.get("title") or "").strip()[:100]
+    narrative = numfmt.tidy(str(data.get("narrative") or "").strip())
+    title = numfmt.tidy(str(data.get("title") or "").strip())[:100]
     if not narrative:
         raise BadRequest("The model returned no explanation.")
     return {"narrative": narrative, "title": title}
