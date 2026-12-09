@@ -67,12 +67,30 @@ Reply with ONE JSON object and nothing else:
 {{"narrative": "Two to four sentences. Start with the direct answer, quoting the key numbers. Then one notable pattern or caveat. Use only numbers and values that appear in the result; never add facts from elsewhere. Write numbers the way a person would: thousands separators, at most two decimals (194,091.65, never 194091.65000000029), and a unit or currency only when the column name or question gives one (a name ending in _k or saying thousands means the figure is in thousands: write 194.1k or 194,091.65k, not a bigger number). Say so if the result is empty or truncated.", "title": "A clear chart title of at most 70 characters"}}"""
 
 
+_LENIENT = json.JSONDecoder(strict=False)  # models often put raw line breaks inside strings, such as multi-line SQL
+_THINKING = re.compile(r"<(think|thinking|reasoning)>.*?</\1>", re.DOTALL | re.IGNORECASE)
+
+
+def _load(span: str):
+    for candidate in (span, re.sub(r",\s*([}\]])", r"\1", span)):
+        try:
+            return _LENIENT.decode(candidate)
+        except ValueError:
+            continue
+    return None
+
+
 def parse_json(text: str) -> dict:
-    """The first JSON object in a model reply, even inside a code fence or after some words."""
-    cleaned = re.sub(r"^```(?:json)?|```$", "", str(text or "").strip(), flags=re.MULTILINE).strip()
+    """The first top-level JSON object in a model reply, even inside a code fence, after some words or after its reasoning.
+
+    An object that cannot be read is skipped whole: falling back to an object nested inside it (such as its "chart") would
+    lose the action.
+    """
+    cleaned = _THINKING.sub("", str(text or ""))
+    cleaned = re.sub(r"^```(?:json)?|```$", "", cleaned.strip(), flags=re.MULTILINE).strip()
     start = cleaned.find("{")
     while start != -1:
-        depth, in_string, escaped = 0, False, False
+        depth, in_string, escaped, end = 0, False, False, -1
         for index in range(start, len(cleaned)):
             char = cleaned[index]
             if in_string:
@@ -89,14 +107,14 @@ def parse_json(text: str) -> dict:
             elif char == "}":
                 depth -= 1
                 if depth == 0:
-                    try:
-                        value = json.loads(cleaned[start : index + 1])
-                    except ValueError:
-                        break
-                    if isinstance(value, dict):
-                        return value
+                    end = index
                     break
-        start = cleaned.find("{", start + 1)
+        if end == -1:
+            break
+        value = _load(cleaned[start : end + 1])
+        if isinstance(value, dict):
+            return value
+        start = cleaned.find("{", end + 1)
     raise BadRequest("The model did not reply with a JSON object.")
 
 
@@ -162,7 +180,7 @@ def run(
             transcript.append("Observation: your reply was not a single JSON object. Reply with JSON only.")
             last_error = str(exc)
             continue
-        kind = str(action.get("action") or ("final" if action.get("sql") and action.get("chart") is not None else "")).lower()
+        kind = action_of(action)
         transcript.append(f"Step {number} action: {json.dumps(action, ensure_ascii=False)[:1500]}")
 
         if kind == "describe":
@@ -202,8 +220,14 @@ def run(
             _add(steps, {"type": "final", "sql": sql, "rows": len(result["rows"]), "assumptions": assumptions})
             return {"sql": sql, "chart": chart, "assumptions": assumptions, "steps": steps, "result": result}
 
-        _add(steps, {"type": "error", "detail": f"Unknown action {kind!r}."})
-        transcript.append('Observation: unknown action. Use "describe", "sql" or "final".')
+        said = re.sub(r"\s+", " ", json.dumps(action, ensure_ascii=False))[:160]
+        detail = (f"The model chose an action ChartFlow does not know ({kind!r}) and was asked again." if kind
+                  else "The model replied without saying what to do next (no action, SQL or tables) and was asked again.")
+        _add(steps, {"type": "error", "detail": detail, "reply": said})
+        transcript.append(
+            'Observation: that reply had no usable action. Reply with exactly one JSON object whose "action" is "describe", "sql" '
+            'or "final", as in the examples, with the SQL as one JSON string.'
+        )
 
     raise BadRequest(
         "The model could not produce a working query"
@@ -240,6 +264,29 @@ def interpret(cfg: dict, question: str, sql: str, result: dict, chart: dict, ass
     if not narrative:
         raise BadRequest("The model returned no explanation.")
     return {"narrative": narrative, "title": title}
+
+
+_ACTIONS = {"describe": "describe", "sql": "sql", "final": "final", "query": "sql", "explore": "sql", "run_sql": "sql",
+            "final_query": "final", "answer": "final", "chart": "final", "describe_tables": "describe", "tables": "describe"}
+
+
+def action_of(reply: dict) -> str:
+    """The action a model reply asks for, also when it names it under another key or leaves it out."""
+    named = reply.get("action")
+    if isinstance(named, dict):
+        reply = {**named, **{k: v for k, v in reply.items() if k != "action"}}
+        named = named.get("type") or named.get("name")
+    for key in ("action", "type", "step", "tool", "name"):
+        value = named if key == "action" else reply.get(key)
+        if isinstance(value, str) and value.strip().lower() in _ACTIONS:
+            return _ACTIONS[value.strip().lower()]
+    if isinstance(named, str) and named.strip():
+        return named.strip().lower()
+    if str(reply.get("sql") or "").strip():
+        return "sql" if reply.get("purpose") and reply.get("chart") is None and not reply.get("assumptions") else "final"
+    if reply.get("tables"):
+        return "describe"
+    return ""
 
 
 def _as_list(value) -> list:

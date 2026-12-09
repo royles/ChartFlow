@@ -718,7 +718,13 @@ function StepItem({ step }) {
     )
   if (step.type === "chart") return `Chose a ${step.chart_type || ""} chart${step.title ? `: ${step.title}` : ""}`
   if (step.type === "interpret") return step.error ? `Could not write the explanation: ${step.error}` : "Wrote the explanation"
-  if (step.type === "error") return <span className="issue">{step.detail}</span>
+  if (step.type === "error")
+    return (
+      <>
+        <span className="issue">{step.detail}</span>
+        {step.reply ? <code className="block">The model said: {step.reply}</code> : null}
+      </>
+    )
   return null
 }
 
