@@ -12,7 +12,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, model_settings, planner, schema_model, security, sql_guard, starters, stopping, uploads, warehouse
+from backend import advanced, audit, catalog, chats, charts, coltypes, db, dialects, judge, live, model_settings, planner, schema_model, security, sql_guard, starters, stopping, uploads, warehouse
 from backend.errors import BadRequest, Forbidden, NotFound
 from backend.settings import max_rows, query_timeout
 
@@ -525,6 +525,7 @@ def _ask(ref: str, question: str, source_kind: str, conversation_id: str, upload
             result["narrative"] += " Your upload is kept for this chat as " + ", ".join(row["table_name"] for row in staged) + "."
         return _finish(result, source, cfg, source_kind, conversation_id, staged)
 
+    live.phase("finding", "Finding the tables that fit the question" if not context else "Reading the data you provided")
     tables = [] if context else schema_model.annotate([catalog.public_table(row, source) for row in included], source["id"])
     if not context:
         schema_model.annotate(found["tables"], source["id"])
@@ -563,11 +564,15 @@ def _ask(ref: str, question: str, source_kind: str, conversation_id: str, upload
         hint.pop("type", None)  # the first chart follows best practice for the data unless the person named a type
     elif charts.normalize_type(hint.get("type")) in ("", "auto", None):
         hint["type"] = charts.named_type(question) or hint.get("type")
+    live.phase("drawing", f"Choosing a chart for {len(out['rows']):,} rows")
     plan = charts.plan_chart(out["columns"], out["rows"], question, hint)
     out["rows"] = charts.sort_rows(plan, out["columns"], out["rows"])
+    chart_step = {"type": "chart", "chart_type": plan.get("type"), "title": plan.get("title") or ""}
+    live.step(chart_step)
     narrative = ""
-    steps = list(agent["steps"])
+    steps = [*agent["steps"], chart_step]
     origin = data_origin(source, staged, out.get("from_context", bool(staged)), out.get("from_source", not context))
+    live.phase("explaining", f"{cfg['llm']['model']} is writing the explanation")
     try:
         said = planner.interpret(cfg, question, agent["sql"], out, plan, agent["assumptions"], context=origin["kind"] == "context")
         narrative = said["narrative"]
@@ -578,6 +583,7 @@ def _ask(ref: str, question: str, source_kind: str, conversation_id: str, upload
         log.warning("Could not write the explanation: %s", exc)
         narrative = plan["description"]
         steps.append({"type": "interpret", "error": str(exc)[:200]})
+    live.step(steps[-1])
     stopping.check()
     if agent["assumptions"]:
         narrative += "\n\nAssumptions: " + "; ".join(agent["assumptions"])

@@ -139,7 +139,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(out["mode"], "llm")
         self.assertEqual(out["chart"]["type"], "line")
         self.assertEqual(out["chart"]["title"], "Revenue")
-        self.assertEqual([s["type"] for s in out["steps"]], ["sql", "final", "interpret"])
+        self.assertEqual([s["type"] for s in out["steps"]], ["sql", "final", "chart", "interpret"])
         self.assertTrue(out["conversation_id"])
         for _ in range(50):
             item = self.http.get(f"/api/interactions/{out['interaction_id']}").json()

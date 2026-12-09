@@ -15,7 +15,7 @@ import json
 import re
 from collections.abc import Callable
 
-from backend import catalog, dialects, models, stopping
+from backend import catalog, dialects, live, models, stopping
 from backend.errors import BadRequest
 
 PREVIEW_ROWS = 10
@@ -151,11 +151,12 @@ def run(
         stopping.check()
         final_chance = number == max_steps
         suffix = "\nThis is your last step: reply with the final action." if final_chance else ""
+        live.phase("thinking", f"{cfg['llm']['model']} is " + ("writing the SQL" if number == 1 else f"working on step {number}"))
         reply = models.generate(cfg, prompt + ("\n" + "\n".join(transcript) if transcript else "") + suffix + "\nNext action (JSON only):")
         try:
             action = parse_json(reply)
         except BadRequest as exc:
-            steps.append({"type": "error", "detail": str(exc)})
+            _add(steps, {"type": "error", "detail": str(exc)})
             transcript.append("Observation: your reply was not a single JSON object. Reply with JSON only.")
             last_error = str(exc)
             continue
@@ -164,39 +165,42 @@ def run(
 
         if kind == "describe":
             names = [str(name) for name in _as_list(action.get("tables"))][:6]
+            live.phase("describing", "Reading the columns of " + ", ".join(names))
             found = describe(names)
-            steps.append({"type": "describe", "tables": names, "found": len(found)})
+            _add(steps, {"type": "describe", "tables": names, "found": len(found)})
             transcript.append("Observation:\n" + (catalog.schema_text(found) if found else "None of those tables exist. Use the names listed."))
             continue
 
         if kind == "sql" and not final_chance:
             sql = str(action.get("sql") or "")
+            live.phase("running", str(action.get("purpose") or "Running a query to check the data"), sql)
             try:
                 out = execute(sql, PREVIEW_ROWS)
             except BadRequest as exc:
-                steps.append({"type": "sql", "purpose": str(action.get("purpose") or ""), "sql": sql, "error": str(exc)})
+                _add(steps, {"type": "sql", "purpose": str(action.get("purpose") or ""), "sql": sql, "error": str(exc)})
                 transcript.append(f"Observation: error: {exc}")
                 last_error = str(exc)
                 continue
-            steps.append({"type": "sql", "purpose": str(action.get("purpose") or ""), "sql": sql, "rows": len(out["rows"])})
+            _add(steps, {"type": "sql", "purpose": str(action.get("purpose") or ""), "sql": sql, "rows": len(out["rows"])})
             transcript.append("Observation:\n" + _rows_text(out["columns"], out["rows"], PREVIEW_ROWS))
             continue
 
         if kind in ("final", "sql"):
             sql = str(action.get("sql") or "")
+            live.phase("running", "Running the final query", sql)
             try:
                 result = execute(sql, 0)
             except BadRequest as exc:
-                steps.append({"type": "final", "sql": sql, "error": str(exc)})
+                _add(steps, {"type": "final", "sql": sql, "error": str(exc)})
                 transcript.append(f"Observation: the final query failed: {exc} Fix it and reply with a corrected final action.")
                 last_error = str(exc)
                 continue
             chart = action.get("chart") if isinstance(action.get("chart"), dict) else {}
             assumptions = [str(item) for item in _as_list(action.get("assumptions")) if str(item).strip()][:5]
-            steps.append({"type": "final", "sql": sql, "rows": len(result["rows"]), "assumptions": assumptions})
+            _add(steps, {"type": "final", "sql": sql, "rows": len(result["rows"]), "assumptions": assumptions})
             return {"sql": sql, "chart": chart, "assumptions": assumptions, "steps": steps, "result": result}
 
-        steps.append({"type": "error", "detail": f"Unknown action {kind!r}."})
+        _add(steps, {"type": "error", "detail": f"Unknown action {kind!r}."})
         transcript.append('Observation: unknown action. Use "describe", "sql" or "final".')
 
     raise BadRequest(
@@ -204,6 +208,12 @@ def run(
         + (f". The last problem was: {last_error}" if last_error else ".")
         + " Try rephrasing the question, or name the table and columns."
     )
+
+
+
+def _add(steps: list[dict], item: dict) -> None:
+    steps.append(item)
+    live.step(item)
 
 
 def interpret(cfg: dict, question: str, sql: str, result: dict, chart: dict, assumptions: list[str], context: bool = False) -> dict:

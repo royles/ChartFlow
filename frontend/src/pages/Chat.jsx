@@ -117,6 +117,20 @@ export default function Chat({ id }) {
     const requestId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
     const controller = new AbortController()
     active.current = { requestId, controller, turnId: turn.id }
+    let polling = true
+    const poll = async () => {
+      while (polling) {
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        if (!polling) break
+        try {
+          const live = await api.questionProgress(requestId)
+          if (polling) update(turn.id, { live })
+        } catch {
+          // Not started yet, or already finished.
+        }
+      }
+    }
+    poll()
     try {
       const result = await api.ask(id, { question, request_id: requestId, conversation_id: chatId || undefined, upload_ids: staged.map((item) => item.id) }, controller.signal)
       update(turn.id, { status: "done", result })
@@ -131,6 +145,7 @@ export default function Chat({ id }) {
       else update(turn.id, { status: "error", error: err.message })
       refreshChats()
     } finally {
+      polling = false
       if (active.current?.controller === controller) active.current = null
       setBusy(false)
     }
@@ -461,13 +476,7 @@ function Turn({ turn, sourceId, active, onOpen, onResult }) {
         </p>
       ) : null}
       <div className="reply">
-        {turn.status === "pending" ? (
-          <div className="thinking" role="status" aria-label="Working on it">
-            <span />
-            <span />
-            <span />
-          </div>
-        ) : null}
+        {turn.status === "pending" ? <LiveSteps live={turn.live} /> : null}
         {turn.status === "error" ? <p className="banner">{turn.error || "That did not work."}</p> : null}
         {turn.status === "stopped" ? <p className="stopped-note">Stopped. Nothing from this question was saved.</p> : null}
         {turn.status === "done" ? <Reply result={turn.result} sourceId={sourceId} active={active} onOpen={onOpen} onResult={onResult} /> : null}
@@ -675,6 +684,29 @@ function Narrative({ text }) {
   )
 }
 
+function StepItem({ step }) {
+  if (step.type === "describe") return `Looked at ${step.tables.join(", ")}`
+  if (step.type === "sql")
+    return (
+      <>
+        {step.purpose || "Checked the data"}
+        {step.error ? <span className="issue"> — failed: {step.error}</span> : ` (${step.rows} rows)`}
+        <code className="block">{step.sql}</code>
+      </>
+    )
+  if (step.type === "final")
+    return (
+      <>
+        {step.error ? <span className="issue">Final query failed: {step.error}</span> : `Ran the final query (${step.rows} rows)`}
+        <code className="block">{step.sql}</code>
+      </>
+    )
+  if (step.type === "chart") return `Chose a ${step.chart_type || ""} chart${step.title ? `: ${step.title}` : ""}`
+  if (step.type === "interpret") return step.error ? `Could not write the explanation: ${step.error}` : "Wrote the explanation"
+  if (step.type === "error") return <span className="issue">{step.detail}</span>
+  return null
+}
+
 function Steps({ steps }) {
   return (
     <details className="steps-box">
@@ -682,26 +714,44 @@ function Steps({ steps }) {
       <ol>
         {steps.map((step, index) => (
           <li key={index}>
-            {step.type === "describe" ? `Looked at ${step.tables.join(", ")}` : null}
-            {step.type === "sql" ? (
-              <>
-                {step.purpose || "Checked the data"}
-                {step.error ? <span className="issue"> — failed: {step.error}</span> : ` (${step.rows} rows)`}
-                <code className="block">{step.sql}</code>
-              </>
-            ) : null}
-            {step.type === "final" ? (
-              <>
-                {step.error ? <span className="issue">Final query failed: {step.error}</span> : `Ran the final query (${step.rows} rows)`}
-                <code className="block">{step.sql}</code>
-              </>
-            ) : null}
-            {step.type === "interpret" ? (step.error ? `Could not write the explanation: ${step.error}` : "Wrote the explanation") : null}
-            {step.type === "error" ? <span className="issue">{step.detail}</span> : null}
+            <StepItem step={step} />
           </li>
         ))}
       </ol>
     </details>
+  )
+}
+
+const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`
+
+// The question's steps as they happen: each finished step, then what it is doing now.
+function LiveSteps({ live }) {
+  const steps = live?.steps || []
+  return (
+    <div className="live-steps" role="status" aria-live="polite">
+      {steps.length ? (
+        <ol>
+          {steps.map((step, index) => (
+            <li key={index}>
+              <StepItem step={step} />
+              <small className="when"> {seconds(step.at_ms)}</small>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      <div className="now">
+        <div className="thinking" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </div>
+        <span>
+          {live?.detail || "Starting"}
+          {live && !live.done ? <small className="when"> {seconds(live.phase_ms)}</small> : null}
+        </span>
+      </div>
+      {live?.sql ? <code className="block">{live.sql}</code> : null}
+    </div>
   )
 }
 
