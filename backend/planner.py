@@ -133,7 +133,7 @@ def run(
         rules=dialects.rules_text(dialect),
         origin=(
             "Data: the person gave you this data in their request. It is not held in any data source, so never mention a data source "
-            f"or a warehouse; call it the data you provided ({dialects.get(dialect)['label']})."
+            f"or a warehouse; call it the data you provided (queried with DuckDB SQL)."
             if source.get("kind") == "context" else f"Data source: {source['name']} ({dialects.get(dialect)['label']})."
         ),
         schema=catalog.schema_text(shown),

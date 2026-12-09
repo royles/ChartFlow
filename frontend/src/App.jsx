@@ -53,6 +53,8 @@ function Workspace({ user, auth, onSignOut }) {
   const [sources, setSources] = useState([])
   const [loaded, setLoaded] = useState(false)
   const admin = user.roles.includes("admin")
+  const real = sources.filter((item) => !item.scratchpad)
+  const scratchpad = sources.find((item) => item.scratchpad)
 
   const refresh = useCallback(
     () =>
@@ -72,9 +74,9 @@ function Workspace({ user, auth, onSignOut }) {
   }, [refresh])
 
   useEffect(() => {
-    if (route.name !== "home" || !loaded || sources.length === 0) return
+    if (route.name !== "home" || !loaded || real.length === 0) return
     const last = localStorage.getItem("chartflow:last-source")
-    const target = sources.find((item) => item.id === last) || sources[0]
+    const target = real.find((item) => item.id === last) || real[0]
     window.location.replace(`#/ds/${target.id}`)
   }, [route, loaded, sources])
 
@@ -105,7 +107,7 @@ function Workspace({ user, auth, onSignOut }) {
         </nav>
         <p className="label">Data sources</p>
         <nav className="kb-list" aria-label="Data sources">
-          {sources.map((item) => (
+          {real.map((item) => (
             <a key={item.id} href={`#/ds/${item.id}`} aria-current={item.id === active ? "page" : undefined} title={auth ? `${item.visibility === "public" ? "Public" : "Private"}, owned by ${item.owner}` : undefined}>
               <Icon name="database" size={15} />
               <span>{item.name}</span>
@@ -117,7 +119,14 @@ function Workspace({ user, auth, onSignOut }) {
               <small>{item.dialect}</small>
             </a>
           ))}
-          {loaded && sources.length === 0 ? <p className="muted small-note">None yet</p> : null}
+          {loaded && real.length === 0 ? <p className="muted small-note">None yet</p> : null}
+          {scratchpad ? (
+            <a className="scratchpad" href={`#/ds/${scratchpad.id}`} aria-current={scratchpad.id === active ? "page" : undefined} title={scratchpad.description}>
+              <Icon name="table" size={15} />
+              <span>{scratchpad.name}</span>
+              <small>temporary</small>
+            </a>
+          ) : null}
         </nav>
         <nav className="foot" aria-label="Settings">
           {foot.map(([key, icon, label]) => (
@@ -159,7 +168,7 @@ function Workspace({ user, auth, onSignOut }) {
         ) : null}
         {route.name === "quality" && admin ? (
           <div className="page">
-            <Quality sources={sources} />
+            <Quality sources={real} />
           </div>
         ) : null}
         {route.name === "advanced" && admin ? (
@@ -177,7 +186,7 @@ function Workspace({ user, auth, onSignOut }) {
             <Access user={user} />
           </div>
         ) : null}
-        {route.name === "home" && loaded && sources.length === 0 ? (
+        {route.name === "home" && loaded && real.length === 0 ? (
           <div className="page">
             <NewDataSource welcome auth={auth} admin={admin} onChange={refresh} />
           </div>

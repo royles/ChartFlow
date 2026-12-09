@@ -919,3 +919,5 @@ table.grid td.row-actions button + button { margin-left: 0.35rem; }
 .advice li.warn b { color: var(--warn); }
 .advice li.llm b { color: var(--accent); }
 .advice p { margin: 0.4rem 0 0; }
+
+.kb-list a.scratchpad { margin-top: 0.5rem; border-top: 1px dashed var(--border); border-radius: 0 0 8px 8px; font-style: italic; }

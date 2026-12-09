@@ -294,6 +294,15 @@ def _mine(conversation_id: str = "") -> list[dict]:
     )
 
 
+def names_for(conversation_id: str, ids: list | tuple = ()) -> list[str]:
+    """The table names this chat (and the uploads named in a request) already use, and no one else's."""
+    wanted = {str(item) for item in ids or ()}
+    return [
+        row["table_name"] for row in _mine(conversation_id)
+        if row["conversation_id"] == (conversation_id or "-") or row["id"] in wanted
+    ]
+
+
 def resolve(conversation_id: str, ids: list | tuple = ()) -> list[dict]:
     """Every upload this question may use: the chat's own, plus the named ones that are the caller's."""
     purge()
@@ -344,14 +353,15 @@ def public(row: dict, preview: int = 5) -> dict:
 
 # --- what the planner and the guard see -------------------------------------------------------
 
-def as_tables(rows: list[dict]) -> list[dict]:
-    """The uploads in the shape of catalog tables, for the prompt."""
+def as_tables(rows: list[dict], alone: bool = False) -> list[dict]:
+    """The uploads in the shape of catalog tables, for the prompt. `alone` leaves out any mention of joining to other tables."""
     out = []
     for row in rows:
         names = [c["name"] for c in row["columns"]]
         out.append({
             "id": "upload:" + row["id"], "schema": "", "table": row["table_name"], "qualified": row["table_name"],
-            "description": f"uploaded by the person in this chat from {row['label']!r}, {row['row_count']} rows; real data, join it to other tables only on columns that hold the same kind of value",
+            "description": f"provided by the person from {row['label']!r}, {row['row_count']} rows; real data"
+                           + ("" if alone else ", join it to other tables only on columns that hold the same kind of value"),
             "columns": [
                 {"name": c["name"], "type": c["type"], "comment": f"column {c['label']!r}" if c["label"] != c["name"] else ""}
                 for c in row["columns"]

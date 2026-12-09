@@ -402,7 +402,7 @@ def delete_upload(upload_id: str) -> None:
 
 @app.get("/api/data-sources/{ref}/conversations")
 def list_conversations(ref: str) -> dict:
-    return _call(lambda: {"conversations": chats.list_for_source(service.resolve(ref)["id"])})
+    return _call(lambda: {"conversations": chats.list_for_source(service.chat_scope(ref))})
 
 
 # --- chats, answers, review, audit ------------------------------------------------------------

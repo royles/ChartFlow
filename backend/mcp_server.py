@@ -44,9 +44,10 @@ def render_chart(
     deviation / standard error column or lower and upper columns when the SQL returns them, otherwise one row per observation.
     forecast: 0 (off), auto, or a number of periods ahead, for a measure over evenly spaced dates; drawn with 80% and 95% intervals.
 
-    Data you already hold (from the conversation, a file or the prompt): pass it as csv (header row first) and leave data_source
-    empty. The SQL then reads only the table uploaded_data, no data source is used or named, and data_origin in the reply says the
-    data came with the request. Use data_source for data held in the app.
+    Data you already hold (from the conversation, a file or the prompt): pass it as csv (header row first). It goes to the
+    temporary Scratchpad, whatever data_source is named (leave it empty): the SQL reads only the table uploaded_data, no data source
+    is used or named, the data is not kept, and data_origin in the reply says the data came with the request. Use data_source
+    for data held in the app.
     """
     return _guard(lambda: tools.render_chart(data_source, sql, chart_type, x, y, color, title, question,
                                              sort_x=sort_x, sort_y=sort_y, error_bars=error_bars, forecast=forecast, csv=csv), ctx)
@@ -60,9 +61,9 @@ def ask_for_chart(ctx: Context, question: str, data_source: str = "", csv: str =
     and an interaction_id. When no LLM is set in the app, it returns the tables that look relevant instead; then use
     describe_data_source, run_query and render_chart yourself.
 
-    csv is optional CSV text (header row first, up to a few thousand rows) to analyse on its own or combine with the data source's tables.
-    It is staged as a table named uploaded_data; values are used exactly as given. With csv and no data_source, only that data is used:
-    no data source is shown to the LLM or named in the reply, and data_origin says the data came with the request.
+    csv is optional CSV text (header row first, up to a few thousand rows). It goes to the temporary Scratchpad as a table named
+    uploaded_data; values are used exactly as given. With csv, only that data is used, whatever data_source is named: no data source
+    is shown to the LLM or named in the reply, the data is not kept, and data_origin says the data came with the request.
     """
     return _guard(lambda: tools.ask_for_chart(data_source, question, csv), ctx)
 
