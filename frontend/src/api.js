@@ -59,6 +59,7 @@ export const api = {
   builder: (id, payload) => request(`${ds(id)}/builder`, json("POST", payload)),
   chart: (id, payload) => request(`${ds(id)}/chart`, json("POST", { source: "ui", ...payload })),
   ask: (id, payload, signal) => request(`${ds(id)}/ask`, { ...json("POST", { source: "ui", ...payload }), signal }),
+  questionProgress: (requestId) => request(`/api/questions/${encodeURIComponent(requestId)}/progress`),
   stopQuestion: (requestId) => request(`/api/questions/${encodeURIComponent(requestId)}/stop`, json("POST", {})),
   uploadFile: (name, content, conversationId) => request("/api/uploads", json("POST", { name, content, conversation_id: conversationId || undefined })),
   deleteUpload: (id) => request(`/api/uploads/${id}`, { method: "DELETE" }),

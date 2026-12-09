@@ -1,5 +1,6 @@
 """A tiny OpenAI-compatible chat server that plays the analyst, the explainer and the judge."""
 
+import asyncio
 import json
 import re
 
@@ -8,6 +9,7 @@ from fastapi import FastAPI, Request
 app = FastAPI()
 calls: list[dict] = []
 judge_reply: dict = {}
+delay_seconds = 0.0
 
 MONTHLY = "SELECT date_trunc('month', order_date) AS month, SUM(revenue) AS revenue FROM orders GROUP BY 1 ORDER BY 1"
 BY_REGION = (
@@ -64,6 +66,8 @@ async def chat(request: Request):
     body = await request.json()
     prompt = body["messages"][0]["content"]
     calls.append({"body": body, "prompt": prompt})
+    if delay_seconds:
+        await asyncio.sleep(delay_seconds)
     if "careful data analyst" in prompt:
         text = _analyst(prompt)
     elif "start exploring" in prompt:
