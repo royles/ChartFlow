@@ -131,14 +131,14 @@ class ChatUploadTests(unittest.TestCase):
         self.assertEqual(totals[("2026-04-01", "Online")], 1870.0)
         self.assertEqual(out["chart"]["type"], "stacked_bar")
 
-    def test_attached_file_joins_the_data_source(self):
+    def test_attached_file_goes_to_the_scratchpad_not_the_data_source(self):
         staged = self.http.post("/api/uploads", json={"name": "targets.csv", "content": TARGETS}).json()
         self.assertEqual(staged["table"], "uploaded_targets")
-        out = self.ask("compare revenue with target", upload_ids=[staged["id"]])
-        self.assertEqual(out["mode"], "llm")
-        self.assertEqual([c["name"] for c in out["columns"]], ["region", "revenue", "target"])
-        targets = {row[0]: row[2] for row in out["rows"]}
-        self.assertEqual(targets["London"], 200000)
+        response = self.http.post(
+            f"/api/data-sources/{self.source}/ask", json={"question": "compare revenue with target", "source": "ui", "upload_ids": [staged["id"]]}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("'orders' is not available", response.json()["detail"])
 
     def test_the_chat_keeps_its_uploads_for_follow_ups(self):
         first = self.ask("chart sales by quarter by channel", files=[{"name": "data.csv", "content": SALES}])

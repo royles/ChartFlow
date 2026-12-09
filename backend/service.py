@@ -37,6 +37,8 @@ def resolve(name_or_id: str) -> dict:
     Sources the caller may not see are reported as missing, so their names stay private.
     """
     ref = str(name_or_id or "").strip()
+    if ref and is_context(ref):
+        raise BadRequest("The Scratchpad holds data you attach or paste, not tables. Ask it a question with the data attached, or pass csv.")
     visible, params = security.visible_sql()
     row = db.one(f"SELECT * FROM data_sources WHERE id = ? AND {visible}", (ref, *params))
     if row:
@@ -77,20 +79,39 @@ def public_source(row: dict) -> dict:
     }
 
 
+def scratchpad_public() -> dict:
+    return {
+        "id": SCRATCHPAD["id"], "name": SCRATCHPAD["name"], "description": SCRATCHPAD["description"], "kind": "scratchpad",
+        "dialect": "duckdb", "kind_label": "Temporary, for attached data", "config": {}, "refreshed_at": None, "created_at": "",
+        "owner": "", "visibility": "private", "can_edit": False, "app_credentials": False, "table_count": 0, "included_count": 0,
+        "scratchpad": True,
+    }
+
+
 def list_data_sources() -> list[dict]:
-    """The caller's own data sources and the public ones; every one for an admin."""
+    """The caller's own data sources and the public ones (every one for an admin), then the Scratchpad."""
     visible, params = security.visible_sql()
-    return [public_source(row) for row in db.many(f"SELECT * FROM data_sources WHERE {visible} ORDER BY created_at", params)]
+    rows = [public_source(row) for row in db.many(f"SELECT * FROM data_sources WHERE {visible} ORDER BY created_at", params)]
+    return [*rows, scratchpad_public()]
 
 
 def get_data_source(ref: str) -> dict:
+    if str(ref or "").strip() and is_context(ref):
+        return scratchpad_public()
     return public_source(resolve(ref))
+
+
+def chat_scope(ref: str) -> str:
+    """The id chats are kept under: a data source's, or the Scratchpad's."""
+    return SCRATCHPAD["id"] if is_context(ref) else resolve(ref)["id"]
 
 
 def _name(value) -> str:
     name = str(value or "").strip()
     if not name:
         raise BadRequest("A data source needs a name.")
+    if is_context(name):
+        raise BadRequest(f"{SCRATCHPAD['name']} is the built-in place for attached data. Choose another name.")
     if len(name) > 80:
         raise BadRequest("Name must be 80 characters or fewer.")
     return name
@@ -353,13 +374,22 @@ def find_data(ref: str, question: str, limit: int = 6) -> dict:
 
 # --- queries and charts -----------------------------------------------------------------------
 
-CONTEXT_NAME = "Data provided in the request"
-CONTEXT_SOURCE = {"id": "", "name": CONTEXT_NAME, "dialect": "duckdb", "kind": "context", "config": {}, "owner": "", "description": ""}
+SCRATCHPAD = {
+    "id": "scratchpad", "name": "Scratchpad", "dialect": "duckdb", "kind": "context", "config": {}, "owner": "",
+    "description": "A temporary place for data you attach or paste. It belongs to the chat that supplied it and is not part of any data source.",
+}
 CONTEXT_TEXT = "Data provided in the request (passed in the context or the prompt), not read from any data source."
 
 
 def is_context(ref) -> bool:
-    return not str(ref or "").strip()
+    """No data source named, or the Scratchpad named."""
+    text = str(ref or "").strip().lower()
+    return not text or text in (SCRATCHPAD["id"], SCRATCHPAD["name"].lower())
+
+
+def _sid(source: dict) -> str | None:
+    """The data source id to record: none for the Scratchpad, which is not a data source."""
+    return None if source.get("kind") == "context" else source["id"]
 
 
 def data_origin(source: dict, staged: list[dict], from_context: bool, from_source: bool) -> dict:
@@ -434,13 +464,14 @@ def run_query(ref: str, sql: str, max_rows_: int = 0) -> dict:
 def make_chart(ref: str, sql: str, hint: dict | None = None, question: str = "", source_kind: str = "api", files: list | None = None) -> dict:
     """Run SQL and draw it as the chart that fits the data, or the type asked for if it fits.
 
-    With no data source, `files` (CSV text sent with the request) is the data: it is analysed on its own and the answer
-    names no data source.
+    Data sent with the request (`files`, CSV text) always goes to the Scratchpad: it is analysed on its own, whatever data source
+    is named, and the answer names no data source.
     """
-    context = is_context(ref)
-    if context and not any(str(item.get("content") or "").strip() for item in files or [] if isinstance(item, dict)):
+    supplied = any(str(item.get("content") or "").strip() for item in files or [] if isinstance(item, dict))
+    context = supplied or is_context(ref)
+    if context and not supplied:
         raise BadRequest("Name a data source, or pass the data with the request as csv.")
-    source = CONTEXT_SOURCE if context else resolve(ref)
+    source = SCRATCHPAD if context else resolve(ref)
     started = time.monotonic()
     _, staged = _with_uploads(question or "chart", "", None, files, isolated=True) if files else (question, [])
     try:
@@ -451,7 +482,7 @@ def make_chart(ref: str, sql: str, hint: dict | None = None, question: str = "",
     plan = charts.plan_chart(out["columns"], out["rows"], question, hint or {})
     out["rows"] = charts.sort_rows(plan, out["columns"], out["rows"])
     interaction_id = audit.record({
-        "source": source_kind, "source_id": source["id"] or None, "source_name": source["name"], "dialect": source["dialect"],
+        "source": source_kind, "source_id": _sid(source), "source_name": source["name"], "dialect": source["dialect"],
         "question": question or f"Chart of: {out['sql'][:200]}", "mode": "chart", "sql": out["sql"], "chart_type": plan["type"],
         "chart": _chart_public(plan), "columns": out["columns"], "rows": out["rows"], "row_count": len(out["rows"]),
         "truncated": out["truncated"], "elapsed_ms": int((time.monotonic() - started) * 1000),
@@ -495,19 +526,22 @@ def _ask(ref: str, question: str, source_kind: str, conversation_id: str, upload
     it returns the tables that look relevant, so the data can still be explored.
     """
     started = time.monotonic()
-    context = is_context(ref)
-    source = CONTEXT_SOURCE if context else resolve(ref)
+    home = SCRATCHPAD if is_context(ref) else resolve(ref)
+    source = home
     question = str(question or "").strip()
     if not question:
         raise BadRequest("Enter a question.")
-    if conversation_id and not context:
-        chats.check(source["id"], conversation_id)
-    once = context or (source_kind == "mcp" and not conversation_id)
+    if conversation_id:
+        chats.check(home["id"], conversation_id)
+    once = source_kind != "ui" and not conversation_id
     question, staged = _with_uploads(question, conversation_id, upload_ids, files, isolated=once)
     if once:
         single_use.extend(staged)
-    if context and (conversation_id or not staged):
-        raise BadRequest("Name a data source, or pass the data with the request as csv (or paste it into the question).")
+    if staged:
+        source = SCRATCHPAD
+    context = source is SCRATCHPAD
+    if context and not staged:
+        raise BadRequest("The Scratchpad needs data: attach a CSV, paste a table into the question, or pass csv.")
     included = [] if context else catalog.tables_of(source["id"], included_only=True)
     if not included and not staged:
         raise BadRequest("This data source has no tables switched on. Open Manage and refresh the catalog.")
@@ -523,13 +557,13 @@ def _ask(ref: str, question: str, source_kind: str, conversation_id: str, upload
                                 if not context else "No LLM is set, so I cannot write the query. Write SQL over the provided table and chart it with render_chart.")}
         if staged and not once:
             result["narrative"] += " Your upload is kept for this chat as " + ", ".join(row["table_name"] for row in staged) + "."
-        return _finish(result, source, cfg, source_kind, conversation_id, staged)
+        return _finish(result, source, cfg, source_kind, conversation_id, staged, home["id"])
 
     live.phase("finding", "Finding the tables that fit the question" if not context else "Reading the data you provided")
     tables = [] if context else schema_model.annotate([catalog.public_table(row, source) for row in included], source["id"])
     if not context:
         schema_model.annotate(found["tables"], source["id"])
-    shown = uploads.as_tables(staged) + (tables if len(tables) <= SMALL_CATALOG else found["tables"])
+    shown = uploads.as_tables(staged, alone=context) + (tables if len(tables) <= SMALL_CATALOG else found["tables"])
     shown_ids = {t["id"] for t in shown}
     others = [t for t in tables if t["id"] not in shown_ids]
     history = chats.recent_context(conversation_id)
@@ -597,7 +631,7 @@ def _ask(ref: str, question: str, source_kind: str, conversation_id: str, upload
     result["data_origin"] = origin
     if origin["kind"] == "context":
         result["data_source"] = None
-    return _finish(result, source, cfg, source_kind, conversation_id, staged)
+    return _finish(result, source, cfg, source_kind, conversation_id, staged, home["id"])
 
 
 def _with_uploads(
@@ -605,13 +639,14 @@ def _with_uploads(
 ) -> tuple[str, list[dict]]:
     """Stage any table pasted into the question or sent as files, and gather everything the chat may query.
 
-    `isolated` names the tables from this request alone, so earlier uploads never change what the data is called.
+    Tables are named after this chat's data and this request's only (`isolated` drops the chat's too), so another chat's uploads
+    never change what the data is called.
     """
     ids = list(upload_ids or [])
-    names: list[str] = []
+    names: list[str] = [] if isolated else uploads.names_for(conversation_id, ids)
 
     def stage(content: str, label: str) -> None:
-        row = uploads.stage(content, label, conversation_id, tuple(names) if isolated else None)
+        row = uploads.stage(content, label, conversation_id, tuple(names))
         names.append(row["table"])
         ids.append(row["id"])
 
@@ -634,20 +669,22 @@ def _elapsed(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
 
-def _finish(result: dict, source: dict, cfg: dict, source_kind: str, conversation_id: str, staged: list[dict] | None = None) -> dict:
+def _finish(
+    result: dict, source: dict, cfg: dict, source_kind: str, conversation_id: str, staged: list[dict] | None = None, home_id: str = ""
+) -> dict:
     """Write the audit record, attach it to a chat, and start the background review."""
     plan = result.pop("plan", None)
     review = None
     if plan is not None:
         review = {"checks": judge.accessibility_checks(plan), "llm": None, "status": "pending" if judge.enabled() else "none"}
     if source_kind == "ui" and not conversation_id:
-        conversation_id = chats.start(source["id"], result["question"])
+        conversation_id = chats.start(home_id or source["id"], result["question"])
     result["conversation_id"] = conversation_id or None
     if conversation_id and staged:
         uploads.attach(staged, conversation_id)
     try:
         interaction_id = audit.record({
-            "source": source_kind, "source_id": source["id"] or None, "source_name": source["name"], "dialect": source["dialect"],
+            "source": source_kind, "source_id": _sid(source), "source_name": source["name"], "dialect": source["dialect"],
             "conversation_id": conversation_id, "question": result["question"], "mode": result["mode"], "sql": result.get("sql"),
             "narrative": result.get("narrative"), "chart_type": (result.get("chart") or {}).get("type"), "chart": result.get("chart"),
             "columns": result.get("columns"), "rows": result.get("rows"), "row_count": result.get("row_count"),
@@ -670,7 +707,7 @@ def _finish(result: dict, source: dict, cfg: dict, source_kind: str, conversatio
 def _record_failure(source: dict, question: str, source_kind: str, conversation_id: str, error: str, cfg: dict) -> None:
     try:
         audit.record({
-            "source": source_kind, "source_id": source["id"] or None, "source_name": source["name"], "dialect": source["dialect"],
+            "source": source_kind, "source_id": _sid(source), "source_name": source["name"], "dialect": source["dialect"],
             "conversation_id": conversation_id, "question": question, "mode": "error", "error": error,
             "llm_provider": cfg["llm"]["provider"], "llm_model": cfg["llm"]["model"],
         })

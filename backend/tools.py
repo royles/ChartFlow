@@ -126,7 +126,7 @@ def render_chart(
 ) -> Reply:
     """Run SQL and draw it as the chart that fits the data. chart_type is used only if it fits the data shape.
 
-    With `csv` and no data source, the data passed with the request is the only data: the reply names no data source.
+    With `csv`, the data passed with the request goes to the Scratchpad and is the only data: the reply names no data source.
     """
     if not str(sql or "").strip():
         raise BadRequest("Pass the SELECT to run as sql.")
@@ -144,9 +144,9 @@ def render_chart(
 
 
 def ask_for_chart(data_source: str = "", question: str = "", csv: str = "", source: str = "mcp") -> Reply:
-    """Let the built-in LLM write the query, draw the chart and explain it. `csv` is optional data to query with the source's tables.
+    """Let the built-in LLM write the query, draw the chart and explain it. `csv` is optional data for the Scratchpad.
 
-    With `csv` and no data source, the data passed with the request is the only data: the reply names no data source.
+    With `csv`, the data passed with the request goes to the Scratchpad and is the only data: the reply names no data source.
     """
     out = service.ask(data_source, question, source, files=[{"name": "data.csv", "content": csv}] if csv.strip() else None)
     if out["mode"] != "llm":

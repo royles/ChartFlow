@@ -220,7 +220,9 @@ export default function Chat({ id }) {
           <div>
             <h1>{source.name}</h1>
             <p>
-              {source.kind_label} · {source.included_count} {source.included_count === 1 ? "table" : "tables"}
+              {source.scratchpad
+                ? "Temporary: your attached data stays with this chat"
+                : `${source.kind_label} · ${source.included_count} ${source.included_count === 1 ? "table" : "tables"}`}
             </p>
           </div>
           <div className="row">
@@ -256,9 +258,11 @@ export default function Chat({ id }) {
                 New chat
               </button>
             ) : null}
-            <a className="button ghost" href={`#/ds/${id}/manage`}>
-              <Icon name="table" /> Explore data
-            </a>
+            {source.scratchpad ? null : (
+              <a className="button ghost" href={`#/ds/${id}/manage`}>
+                <Icon name="table" /> Explore data
+              </a>
+            )}
           </div>
         </header>
 
@@ -328,8 +332,19 @@ function useStarters(source, enabled) {
 }
 
 function EmptyState({ source, onPick }) {
-  const none = source.included_count === 0
-  const [starters, remake] = useStarters(source, !none)
+  const none = source.included_count === 0 && !source.scratchpad
+  const [starters, remake] = useStarters(source, !none && !source.scratchpad)
+  if (source.scratchpad) {
+    return (
+      <div className="empty-state">
+        <h2>Chart data you bring</h2>
+        <p>
+          Attach a CSV with the paperclip, or paste a table into your question. It is analysed on its own, apart from every data source, and only this chat
+          can use it. It is removed when the chat is deleted or unused for a while.
+        </p>
+      </div>
+    )
+  }
   return (
     <div className="empty-state">
       <h2>{none ? "No tables yet" : `Ask ${source.name} for a chart`}</h2>
@@ -433,14 +448,14 @@ function Composer({ onSend, onStop, busy, staged, error, onAttach, onDetach }) {
             event.target.value = ""
           }}
         />
-        <button type="button" className="ghost icon attach" aria-label="Attach a CSV file" title="Attach a CSV file to query with this data source" onClick={() => picker.current?.click()}>
+        <button type="button" className="ghost icon attach" aria-label="Attach a CSV file" title="Attach a CSV file. It is analysed on its own, in the Scratchpad, and only this chat can use it" onClick={() => picker.current?.click()}>
           <Icon name="attach" />
         </button>
         <textarea
           ref={box}
           rows={1}
           value={value}
-          placeholder={staged.length ? "Ask about your uploaded data, alone or with the data source" : "Ask for a chart, e.g. revenue by month by region"}
+          placeholder={staged.length ? "Ask about your uploaded data (analysed on its own, in the Scratchpad)" : "Ask for a chart, e.g. revenue by month by region"}
           aria-label="Question"
           onChange={(event) => {
             setValue(event.target.value)
@@ -460,7 +475,7 @@ function Composer({ onSend, onStop, busy, staged, error, onAttach, onDetach }) {
         )}
       </div>
       <p className="keys">
-        <kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line · attach or paste a CSV to query it with your data
+        <kbd>Enter</kbd> to send · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line · attach or paste a CSV to chart it on its own
       </p>
     </div>
   )
